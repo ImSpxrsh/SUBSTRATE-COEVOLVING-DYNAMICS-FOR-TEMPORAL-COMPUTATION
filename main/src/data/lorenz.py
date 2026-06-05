@@ -180,3 +180,70 @@ class LorenzForecastDataset(Dataset):
 
     def __getitem__(self, index: int) -> tuple[Tensor, Tensor, Tensor]:
         return self.u[index], self.timestamps[index], self.y[index]
+
+
+class LorenzMultistepDataset(Dataset):
+    """Multi-step-ahead Lorenz forecasting (horizon > 1).
+
+    Input:  history_len context steps (u).
+    Target: y has the same length T as u; the first `horizon` positions contain
+            the true future, the rest repeat the last future step.
+
+    This is strictly harder than one-step-ahead — GRUs degrade rapidly beyond
+    3–5 steps on chaotic trajectories, favouring structure-aware models.
+    """
+
+    def __init__(
+        self,
+        num_samples: int = 1000,
+        history_len: int = 30,
+        horizon: int = 10,
+        dt: float = 0.01,
+        sigma: float = 10.0,
+        rho: float = 28.0,
+        beta: float = 8.0 / 3.0,
+        warmup: int = 500,
+        normalize: bool = True,
+        seed: int = 0,
+    ) -> None:
+        super().__init__()
+        T = history_len
+        generator = torch.Generator().manual_seed(seed)
+        total = num_samples + T + horizon + warmup
+
+        state = torch.randn(1, 3, generator=generator) * 5.0 + torch.tensor([[0.0, 0.0, 25.0]])
+        for _ in range(warmup):
+            state = _rk4_step(state, dt, sigma, rho, beta)
+
+        traj = torch.empty(total, 3)
+        traj[0] = state[0]
+        for t in range(1, total):
+            state = _rk4_step(state, dt, sigma, rho, beta)
+            traj[t] = state[0]
+
+        if normalize:
+            mean = traj.mean(0, keepdim=True)
+            std = traj.std(0, keepdim=True).clamp(min=1e-6)
+            traj = (traj - mean) / std
+
+        windows_u, windows_y = [], []
+        for start in range(num_samples):
+            u_win = traj[start : start + T]
+            future = traj[start + T : start + T + horizon]
+            pad = future[-1:].expand(T - horizon, -1)
+            windows_u.append(u_win)
+            windows_y.append(torch.cat([future, pad], dim=0))
+
+        self.u = torch.stack(windows_u)
+        self.y = torch.stack(windows_y)
+        self.timestamps = (
+            torch.arange(T, dtype=torch.float32).unsqueeze(0).expand(num_samples, -1)
+        )
+        self.horizon = horizon
+        self.history_len = history_len
+
+    def __len__(self) -> int:
+        return self.u.shape[0]
+
+    def __getitem__(self, index: int) -> tuple[Tensor, Tensor, Tensor]:
+        return self.u[index], self.timestamps[index], self.y[index]

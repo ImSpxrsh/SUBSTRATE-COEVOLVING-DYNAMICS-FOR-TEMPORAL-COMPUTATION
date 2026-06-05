@@ -21,17 +21,22 @@ from torch.utils.data import DataLoader, Dataset, Subset
 from src.training.trainer import CompatModel, Trainer
 
 from src.baselines import (
+    CausalTransformerBaseline,
     EvolveGCNBaseline,
+    LSTMBaseline,
+    LTCBaseline,
     NeuralCDEBaseline,
     NeuralODEBaseline,
     PlasticNetworkBaseline,
     ReservoirBaseline,
+    S4DBaseline,
     VanillaRNNBaseline,
 )
 from src.data import (
     ETTDataset,
     JapaneseVowelsDataset,
     LorenzForecastDataset,
+    LorenzMultistepDataset,
     METRLADataset,
     PEMSBAYDataset,
     PathfinderDataset,
@@ -124,6 +129,15 @@ def build_dataset(args: argparse.Namespace) -> tuple[Dataset, str]:
         )
         return dataset, "regression"
 
+    if args.dataset == "lorenz-multistep":
+        dataset = LorenzMultistepDataset(
+            num_samples=64 if args.smoke else args.num_samples,
+            history_len=20 if args.smoke else args.seq_len,
+            horizon=3 if args.smoke else args.horizon,
+            seed=args.seed,
+        )
+        return dataset, "regression"
+
     if args.dataset in ("ett-h1", "ett-h2", "ett-m1", "ett-m2"):
         assert args.data is not None, "--data is required for ETT datasets"
         dataset = ETTDataset(
@@ -205,17 +219,23 @@ def build_scd(input_dim: int, output_dim: int, args: argparse.Namespace) -> SCDM
 
 
 def build_baselines(input_dim: int, output_dim: int, args: argparse.Namespace) -> dict[str, nn.Module]:
+    h = args.hidden_dim
+    n_heads = 4 if h >= 64 else 2
     return {
-        "VanillaRNN": VanillaRNNBaseline(input_dim, output_dim, hidden_dim=args.hidden_dim),
-        "NeuralODE": NeuralODEBaseline(input_dim, output_dim, hidden_dim=args.hidden_dim),
-        "NeuralCDE": NeuralCDEBaseline(input_dim, output_dim, hidden_dim=args.hidden_dim),
-        "Reservoir": ReservoirBaseline(input_dim, output_dim, hidden_dim=args.hidden_dim),
-        "PlasticNetwork": PlasticNetworkBaseline(input_dim, output_dim, hidden_dim=args.hidden_dim),
-        "EvolveGCN": EvolveGCNBaseline(
-            input_dim,
-            output_dim,
+        "VanillaRNN":  VanillaRNNBaseline(input_dim, output_dim, hidden_dim=h),
+        "LSTM":        LSTMBaseline(input_dim, output_dim, hidden_dim=h),
+        "Transformer": CausalTransformerBaseline(input_dim, output_dim, hidden_dim=max(h, 32),
+                           num_heads=n_heads, num_layers=2),
+        "S4D":         S4DBaseline(input_dim, output_dim, hidden_dim=h, num_layers=4),
+        "LTC":         LTCBaseline(input_dim, output_dim, hidden_dim=h),
+        "NeuralODE":   NeuralODEBaseline(input_dim, output_dim, hidden_dim=h),
+        "NeuralCDE":   NeuralCDEBaseline(input_dim, output_dim, hidden_dim=h),
+        "Reservoir":   ReservoirBaseline(input_dim, output_dim, hidden_dim=h),
+        "PlasticNetwork": PlasticNetworkBaseline(input_dim, output_dim, hidden_dim=h),
+        "EvolveGCN":   EvolveGCNBaseline(
+            input_dim, output_dim,
             num_nodes=min(args.num_nodes, max(2, input_dim)),
-            hidden_dim=args.hidden_dim,
+            hidden_dim=h,
         ),
     }
 
@@ -516,7 +536,8 @@ def main() -> None:
         "--dataset",
         choices=[
             "synthetic", "physionet2012", "metr-la", "pems-bay", "pathfinder",
-            "lorenz", "ett-h1", "ett-h2", "ett-m1", "ett-m2",
+            "lorenz", "lorenz-multistep",
+            "ett-h1", "ett-h2", "ett-m1", "ett-m2",
             "japanese-vowels", "uea",
         ],
         default="synthetic",

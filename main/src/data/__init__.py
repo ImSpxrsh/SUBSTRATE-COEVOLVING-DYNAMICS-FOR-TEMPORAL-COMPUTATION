@@ -2,7 +2,7 @@
 
 from .csv_timeseries import load_csv_sequences
 from .ett import ETTDataset
-from .lorenz import LorenzDataset, LorenzForecastDataset
+from .lorenz import LorenzDataset, LorenzForecastDataset, LorenzMultistepDataset
 from .metr_la import METRLADataset, PEMSBAYDataset, TrafficForecastDataset, load_adjacency
 from .pathfinder import PathfinderDataset
 from .physionet import PhysioNet2012Dataset, PhysioNetDataset
@@ -24,6 +24,7 @@ __all__ = [
     "JapaneseVowelsDataset",
     "LorenzDataset",
     "LorenzForecastDataset",
+    "LorenzMultistepDataset",
     "METRLADataset",
     "PEMSBAYDataset",
     "PathfinderDataset",

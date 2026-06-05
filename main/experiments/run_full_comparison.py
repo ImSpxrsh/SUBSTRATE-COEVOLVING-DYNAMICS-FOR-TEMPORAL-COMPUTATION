@@ -27,11 +27,15 @@ from torch import nn
 from torch.utils.data import DataLoader, random_split
 
 from src.baselines import (
+    CausalTransformerBaseline,
     EvolveGCNBaseline,
+    LSTMBaseline,
+    LTCBaseline,
     NeuralCDEBaseline,
     NeuralODEBaseline,
     PlasticNetworkBaseline,
     ReservoirBaseline,
+    S4DBaseline,
     VanillaRNNBaseline,
 )
 from src.data.synthetic import DelayedCopyDataset, DelayedSumDataset, IrregularDelayedCopyDataset, RegimeSwitchDataset
@@ -93,14 +97,21 @@ def _auto_device() -> torch.device:
     return torch.device("cpu")
 
 
-def make_scd(input_dim: int, output_dim: int, smoke: bool, small: bool = False) -> SCDModel:
+def make_scd(
+    input_dim: int,
+    output_dim: int,
+    smoke: bool,
+    small: bool = False,
+    update_mode: str = "attention",
+    projection_mode: str = "symmetric",
+) -> SCDModel:
     if small:
         # Matched-parameter variant (~3.4K params, comparable to VanillaRNN).
         cfg = SCDConfig(
             input_dim=input_dim, output_dim=output_dim,
             num_nodes=4, state_dim=8, hidden_dim=16,
             window_size=4, low_rank_r=2, factored_rank=4,
-            projection_mode="symmetric", update_mode="attention",
+            projection_mode=projection_mode, update_mode=update_mode,
         )
     else:
         cfg = SCDConfig(
@@ -112,8 +123,8 @@ def make_scd(input_dim: int, output_dim: int, smoke: bool, small: bool = False) 
             window_size=8 if smoke else 16,
             low_rank_r=4 if smoke else 8,
             factored_rank=8 if smoke else 16,
-            projection_mode="symmetric",
-            update_mode="attention",
+            projection_mode=projection_mode,
+            update_mode=update_mode,
         )
     return SCDModel(cfg)
 
@@ -122,6 +133,12 @@ def make_baselines(input_dim: int, output_dim: int, smoke: bool) -> dict[str, nn
     h = 64 if smoke else 128
     return {
         "VanillaRNN":    VanillaRNNBaseline(input_dim, output_dim, hidden_dim=h),
+        "LSTM":          LSTMBaseline(input_dim, output_dim, hidden_dim=h),
+        "Transformer":   CausalTransformerBaseline(input_dim, output_dim, hidden_dim=h,
+                             num_heads=4 if h >= 64 else 2, num_layers=2),
+        "S4D":           S4DBaseline(input_dim, output_dim, hidden_dim=h, num_layers=4,
+                             d_state=32 if smoke else 64),
+        "LTC":           LTCBaseline(input_dim, output_dim, hidden_dim=h),
         "NeuralODE":     NeuralODEBaseline(input_dim, output_dim, hidden_dim=h),
         "NeuralCDE":     NeuralCDEBaseline(input_dim, output_dim, hidden_dim=h),
         "Reservoir":     ReservoirBaseline(input_dim, output_dim, hidden_dim=h * 2),
@@ -201,10 +218,17 @@ def run_one(
 
     rows: list[dict] = []
 
-    # ── SCD (full) and SCD-small (matched params) ─────────────────────────────
-    for scd_name, small in [("SCD", False), ("SCD-small", True)]:
+    # ── SCD variants ──────────────────────────────────────────────────────────
+    scd_variants = [
+        ("SCD",          False, "attention",  "symmetric"),
+        ("SCD-small",    True,  "attention",  "symmetric"),
+        ("SCD-combined", False, "combined",   "symmetric"),
+        ("SCD-spd",      False, "attention",  "spd"),
+    ]
+    for scd_name, small, upd_mode, proj_mode in scd_variants:
         t0 = time.time()
-        scd = make_scd(input_dim, output_dim, smoke, small=small)
+        scd = make_scd(input_dim, output_dim, smoke, small=small,
+                       update_mode=upd_mode, projection_mode=proj_mode)
         history = train_with_trainer(scd, train_loader, val_loader, epochs, lr, patience, device)
         val_m  = eval_model(scd, val_loader, device)
         test_m = eval_model(scd, test_loader, device)
@@ -324,17 +348,27 @@ def make_latex_table(
     tasks: list[str],
     sig: dict[tuple[str, str], tuple[float, str]] | None = None,
 ) -> str:
-    models_order = ["SCD", "SCD-small", "VanillaRNN", "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN"]
+    models_order = [
+        "SCD", "SCD-small", "SCD-combined", "SCD-spd",
+        "VanillaRNN", "LSTM", "Transformer", "S4D", "LTC",
+        "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN",
+    ]
     baselines_order = [m for m in models_order if not m.startswith("SCD")]
     display_names = {
-        "SCD":           r"\textbf{SCD (ours)}",
-        "SCD-small":     r"\textbf{SCD-small (ours)}",
-        "VanillaRNN":    "GRU",
-        "NeuralODE":     "Neural ODE",
-        "NeuralCDE":     "Neural CDE",
-        "Reservoir":     "Reservoir",
-        "PlasticNetwork":"Plastic Net",
-        "EvolveGCN":     "EvolveGCN",
+        "SCD":            r"\textbf{SCD (ours)}",
+        "SCD-small":      r"\textbf{SCD-small (ours)}",
+        "SCD-combined":   r"\textbf{SCD-combined (ours)}",
+        "SCD-spd":        r"\textbf{SCD-SPD (ours)}",
+        "VanillaRNN":     "GRU",
+        "LSTM":           "LSTM",
+        "Transformer":    "Transformer",
+        "S4D":            "S4D",
+        "LTC":            "LTC",
+        "NeuralODE":      "Neural ODE",
+        "NeuralCDE":      "Neural CDE",
+        "Reservoir":      "Reservoir",
+        "PlasticNetwork": "Plastic Net",
+        "EvolveGCN":      "EvolveGCN",
     }
     task_display = {
         "delayed_copy":           "Delayed Copy",
@@ -473,7 +507,11 @@ def main() -> None:
 
     # Aggregate.
     agg = aggregate(all_rows)
-    baselines_list = ["SCD-small", "VanillaRNN", "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN"]
+    baselines_list = [
+        "SCD-small", "SCD-combined", "SCD-spd",
+        "VanillaRNN", "LSTM", "Transformer", "S4D", "LTC",
+        "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN",
+    ]
 
     # Statistical significance tests.
     sig = compute_significance(all_rows, args.tasks, baselines_list)
@@ -483,7 +521,11 @@ def main() -> None:
     print("\n── Test MSE (mean ± std) ──────────────────────────────────")
     header = f"{'Model':<18}" + "".join(f"{t:<22}" for t in args.tasks)
     print(header)
-    models_order = ["SCD", "SCD-small", "VanillaRNN", "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN"]
+    models_order = [
+        "SCD", "SCD-small", "SCD-combined", "SCD-spd",
+        "VanillaRNN", "LSTM", "Transformer", "S4D", "LTC",
+        "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN",
+    ]
     for model in models_order:
         row_str = f"{model:<18}"
         for task in args.tasks:

@@ -28,21 +28,34 @@ import numpy as np
 
 # ── colour palette ────────────────────────────────────────────────────────────
 COLOURS = {
-    "SCD":             "#2563EB",   # bold blue  (our model)
-    "FrozenSubstrate": "#F59E0B",   # amber
-    "FrozenFeedback":  "#F97316",   # orange
-    "NoProjection":    "#EF4444",   # red
+    # SCD family — shades of blue
+    "SCD":             "#1D4ED8",   # deep blue (main model)
+    "SCD-small":       "#3B82F6",   # medium blue
+    "SCD-combined":    "#60A5FA",   # light blue
+    "SCD-spd":         "#93C5FD",   # pale blue
+    # Ablations — warm
+    "FrozenSubstrate": "#F59E0B",
+    "FrozenFeedback":  "#F97316",
+    "NoProjection":    "#EF4444",
+    # Baselines — distinct hues
     "VanillaRNN":      "#6B7280",   # grey
+    "LSTM":            "#9CA3AF",   # light grey
+    "Transformer":     "#7C3AED",   # violet
+    "S4D":             "#4F46E5",   # indigo
+    "LTC":             "#0891B2",   # cyan
     "NeuralODE":       "#8B5CF6",   # purple
     "NeuralCDE":       "#10B981",   # teal
-    "Reservoir":       "#D1D5DB",   # light grey
+    "Reservoir":       "#D1D5DB",   # pale grey
     "PlasticNetwork":  "#EC4899",   # pink
     "EvolveGCN":       "#14B8A6",   # cyan-teal
 }
 ABLATIONS = {"FrozenSubstrate", "FrozenFeedback", "NoProjection"}
-MODEL_ORDER = ["SCD", "VanillaRNN", "NeuralCDE", "EvolveGCN",
-               "PlasticNetwork", "Reservoir", "NeuralODE",
-               "FrozenSubstrate", "FrozenFeedback", "NoProjection"]
+MODEL_ORDER = [
+    "SCD", "SCD-small", "SCD-combined", "SCD-spd",
+    "Transformer", "S4D", "LTC", "LSTM", "VanillaRNN",
+    "NeuralCDE", "EvolveGCN", "PlasticNetwork", "NeuralODE", "Reservoir",
+    "FrozenSubstrate", "FrozenFeedback", "NoProjection",
+]
 
 plt.rcParams.update({
     "font.family": "sans-serif",
