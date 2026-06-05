@@ -71,12 +71,16 @@ def train_scd(dataset, epochs: int, smoke: bool) -> SCDModel:
 @torch.no_grad()
 def get_substrate_motion_per_step(model: SCDModel, dataset) -> list[float]:
     """Return mean ||dTheta||_F at each time step over the dataset."""
+    model.eval()
+    device = next(model.parameters()).device
     loader = DataLoader(dataset, batch_size=32, shuffle=False)
     all_substrates: list[torch.Tensor] = []
     for u, timestamps, y in loader:
+        u = u.to(device)
+        timestamps = timestamps.to(device)
         out = model(u, timestamps)
-        # substrates: (B, T, n, n)
-        all_substrates.append(out["substrates"])
+        # substrates: (B, T, n, n), moved to CPU to free accelerator memory.
+        all_substrates.append(out["substrates"].cpu())
     substrates = torch.cat(all_substrates, dim=0)  # (N, T, n, n)
     # dTheta_t = Theta_{t+1} - Theta_t, shape (N, T-1, n, n)
     dtheta = substrates[:, 1:] - substrates[:, :-1]

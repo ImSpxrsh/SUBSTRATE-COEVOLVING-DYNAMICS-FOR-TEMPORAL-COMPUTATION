@@ -236,7 +236,7 @@ src/
 experiments/
 ├── run_full_comparison.py   Multi-seed paper table with significance tests
 ├── run_benchmark.py         Universal harness for any dataset
-├── visualize_results.py     9-figure suite from any benchmark CSV
+├── visualize_results.py     11-figure suite from any benchmark CSV
 ├── run_synthetic.py         Quick single-task SCD run
 ├── run_ablations.py         Ablation study on trained SCD
 ├── plot_substrate_motion.py Per-step ||ΔΘ||_F across tasks

@@ -249,7 +249,7 @@ def fig_metric_heatmap(rows: list[dict], dataset: str, out_dir: Path) -> Path | 
     tr = test_rows(rows)
     models = ordered_models(tr)
     candidate_metrics = [
-        "mse", "mae", "rmse", "mape",
+        "mse", "mae", "rmse", "mape", "r2",
         "accuracy", "balanced_accuracy", "auroc", "auprc", "f1",
         "substrate_motion", "seconds",
     ]
@@ -693,9 +693,10 @@ def fig_lorenz_prediction(out_dir: Path) -> Path | None:
     trainer.fit(train_loader, val_loader, epochs=60)
 
     model.eval()
+    device = next(model.parameters()).device
     with torch.no_grad():
         u, ts, y = ds[0]
-        out = model(u.unsqueeze(0), ts.unsqueeze(0), return_trajectories=False)
+        out = model(u.unsqueeze(0).to(device), ts.unsqueeze(0).to(device), return_trajectories=False)
         pred = out["predictions"][0].cpu().numpy()   # (T, 3)
         true = y.cpu().numpy()                        # (T, 3)
         t_ax = ts.cpu().numpy()

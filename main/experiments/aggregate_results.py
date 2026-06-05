@@ -13,6 +13,7 @@ METRIC_COLUMNS = [
     "mae",
     "rmse",
     "mape",
+    "r2",
     "accuracy",
     "balanced_accuracy",
     "auroc",
