@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import torch
 from torch import nn
 from torch.utils.data import DataLoader
@@ -46,13 +48,37 @@ class Trainer:
         weight_decay: float = 1.0e-4,
         device: torch.device | str | None = None,
         task: str = "regression",
+        patience: int = 15,
+        scheduler: str = "cosine",
+        warmup_epochs: int = 5,
     ) -> None:
         self.model = model
         self.grad_clip = grad_clip
         self.device = torch.device("cpu") if device is None else torch.device(device)
         self.task = task
+        self.patience = patience
+        self.warmup_epochs = warmup_epochs
+        self.scheduler_type = scheduler
         self.model.to(self.device)
         self.optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+        self._lr = lr
+        self._scheduler: torch.optim.lr_scheduler.LRScheduler | None = None
+
+    def _build_scheduler(self, epochs: int) -> torch.optim.lr_scheduler.LRScheduler:
+        if self.scheduler_type == "cosine":
+            # Linear warmup then cosine decay.
+            def lr_lambda(epoch: int) -> float:
+                if epoch < self.warmup_epochs:
+                    return float(epoch + 1) / max(self.warmup_epochs, 1)
+                progress = (epoch - self.warmup_epochs) / max(epochs - self.warmup_epochs, 1)
+                return 0.5 * (1.0 + math.cos(math.pi * progress))
+
+            return torch.optim.lr_scheduler.LambdaLR(self.optimizer, lr_lambda)
+        if self.scheduler_type == "plateau":
+            return torch.optim.lr_scheduler.ReduceLROnPlateau(
+                self.optimizer, mode="min", factor=0.5, patience=5
+            )
+        return torch.optim.lr_scheduler.LambdaLR(self.optimizer, lambda _: 1.0)
 
     def _move_batch(self, batch):
         u, timestamps, y = batch
@@ -113,12 +139,49 @@ class Trainer:
         result["substrate_motion"] = total_motion / denom
         return result
 
-    def fit(self, train_loader: DataLoader, val_loader: DataLoader | None = None, epochs: int = 20) -> list[dict[str, float]]:
+    def fit(
+        self,
+        train_loader: DataLoader,
+        val_loader: DataLoader | None = None,
+        epochs: int = 100,
+    ) -> list[dict[str, float]]:
+        scheduler = self._build_scheduler(epochs)
         history: list[dict[str, float]] = []
+        best_val_loss = float("inf")
+        epochs_without_improvement = 0
+        best_state: dict | None = None
+
         for epoch in range(epochs):
             train_loss = self.train_epoch(train_loader)
-            row = {"epoch": float(epoch), "train_loss": train_loss}
+            row: dict[str, float] = {"epoch": float(epoch), "train_loss": train_loss}
+
+            val_metrics: dict[str, float] = {}
             if val_loader is not None:
-                row.update({f"val_{k}": v for k, v in self.evaluate(val_loader).items()})
+                val_metrics = self.evaluate(val_loader)
+                row.update({f"val_{k}": v for k, v in val_metrics.items()})
+
+            # Scheduler step.
+            if self.scheduler_type == "plateau" and val_loader is not None:
+                assert isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau)
+                scheduler.step(val_metrics.get("mse", train_loss))
+            else:
+                assert not isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau)
+                scheduler.step()
+
+            row["lr"] = self.optimizer.param_groups[0]["lr"]
             history.append(row)
+
+            # Early stopping on val MSE (fall back to train loss if no val loader).
+            monitor = val_metrics.get("mse", train_loss)
+            if monitor < best_val_loss - 1e-6:
+                best_val_loss = monitor
+                epochs_without_improvement = 0
+                best_state = {k: v.clone() for k, v in self.model.state_dict().items()}
+            else:
+                epochs_without_improvement += 1
+                if epochs_without_improvement >= self.patience:
+                    break
+
+        if best_state is not None:
+            self.model.load_state_dict(best_state)
         return history

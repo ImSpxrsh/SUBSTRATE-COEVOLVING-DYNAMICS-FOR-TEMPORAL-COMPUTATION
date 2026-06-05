@@ -48,13 +48,52 @@ class DelayedSumDataset(DelayedCopyDataset):
         self.y = summed.expand_as(self.u)
 
 
-class RegimeSwitchDataset(DelayedCopyDataset):
-    """Synthetic regime switches by changing sign halfway through sequence."""
+class RegimeSwitchDataset(Dataset):
+    """Three-regime sequence: identity → negation → scaled, with random switch points.
 
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        midpoint = self.y.shape[1] // 2
-        self.y[:, midpoint:] = -self.y[:, midpoint:]
+    This is harder than a fixed-midpoint sign flip because each sample has a
+    different switch time, forcing the model to track structural change online.
+    """
+
+    def __init__(
+        self,
+        num_samples: int = 128,
+        seq_len: int = 30,
+        input_dim: int = 4,
+        delay: int = 5,
+        seed: int = 0,
+        irregular: bool = False,
+    ) -> None:
+        super().__init__()
+        generator = torch.Generator().manual_seed(seed)
+        u = torch.randn(num_samples, seq_len, input_dim, generator=generator)
+        # Random switch points drawn per sample between 1/4 and 3/4 of the sequence.
+        low = seq_len // 4
+        high = 3 * seq_len // 4
+        switch = torch.randint(low, high, (num_samples,), generator=generator)  # (N,)
+        y = torch.zeros_like(u)
+        for i in range(num_samples):
+            s = int(switch[i])
+            # Regime 1: y = u (copy with delay)
+            if delay < s:
+                y[i, delay:s] = u[i, : s - delay]
+            # Regime 2: y = -u (negated with delay)
+            if delay < seq_len - s:
+                y[i, s + delay :] = -u[i, s : seq_len - delay]
+        self.u = u
+        self.y = y
+        if irregular:
+            inc = 0.25 + torch.rand(num_samples, seq_len, generator=generator)
+            inc[:, 0] = 0.0
+            self.timestamps = inc.cumsum(dim=1).to(torch.float32)
+        else:
+            self.timestamps = torch.arange(seq_len, dtype=torch.float32).unsqueeze(0).expand(num_samples, -1)
+
+    def __len__(self) -> int:
+        return self.u.shape[0]
+
+    def __getitem__(self, index: int) -> tuple[Tensor, Tensor, Tensor]:
+        return self.u[index], self.timestamps[index], self.y[index]
 
 
 class IrregularDelayedCopyDataset(DelayedCopyDataset):
