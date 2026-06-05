@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -14,7 +16,7 @@ if str(ROOT) not in sys.path:
 
 import torch
 from torch import nn
-from torch.utils.data import DataLoader, Dataset, Subset, random_split
+from torch.utils.data import DataLoader, Dataset, Subset
 
 from src.baselines import (
     EvolveGCNBaseline,
@@ -32,7 +34,18 @@ from src.data.synthetic import (
     RegimeSwitchDataset,
 )
 from src.evaluation.ablations import FrozenFeedbackWrapper, FrozenSubstrateWrapper, NoProjectionWrapper
-from src.evaluation.metrics import binary_accuracy, binary_auroc, mae, mse, multiclass_accuracy, rmse
+from src.evaluation.metrics import (
+    balanced_binary_accuracy,
+    binary_accuracy,
+    binary_auprc,
+    binary_auroc,
+    binary_f1,
+    mae,
+    mape,
+    mse,
+    multiclass_accuracy,
+    rmse,
+)
 from src.model.scd_model import SCDConfig, SCDModel
 from src.training.losses import prediction_loss, total_loss
 from src.utils.math_utils import substrate_motion
@@ -94,19 +107,36 @@ def build_dataset(args: argparse.Namespace) -> tuple[Dataset, str]:
     raise ValueError(f"Unknown dataset {args.dataset}")
 
 
-def split_loaders(dataset: Dataset, batch_size: int, seed: int) -> tuple[DataLoader, DataLoader]:
-    if len(dataset) < 3:
-        return DataLoader(dataset, batch_size=batch_size, shuffle=True), DataLoader(dataset, batch_size=batch_size)
-    val_size = max(1, len(dataset) // 5)
-    train_size = len(dataset) - val_size
-    train_set, val_set = random_split(
-        dataset,
-        [train_size, val_size],
-        generator=torch.Generator().manual_seed(seed),
-    )
+def split_indices(n: int, seed: int, split_path: Path | None) -> dict[str, list[int]]:
+    if split_path is not None and split_path.exists():
+        payload = json.loads(split_path.read_text())
+        return {name: [int(i) for i in indices] for name, indices in payload.items()}
+    indices = torch.randperm(n, generator=torch.Generator().manual_seed(seed)).tolist()
+    if n < 5:
+        splits = {"train": indices, "val": indices, "test": indices}
+    else:
+        test_size = max(1, n // 5)
+        val_size = max(1, n // 5)
+        splits = {
+            "test": indices[:test_size],
+            "val": indices[test_size : test_size + val_size],
+            "train": indices[test_size + val_size :],
+        }
+    if split_path is not None:
+        split_path.parent.mkdir(parents=True, exist_ok=True)
+        split_path.write_text(json.dumps(splits, indent=2) + "\n")
+    return splits
+
+
+def split_loaders(dataset: Dataset, batch_size: int, seed: int, split_path: Path | None) -> tuple[DataLoader, DataLoader, DataLoader]:
+    splits = split_indices(len(dataset), seed, split_path)
+    train_set = Subset(dataset, splits["train"])
+    val_set = Subset(dataset, splits["val"])
+    test_set = Subset(dataset, splits["test"])
     return (
         DataLoader(train_set, batch_size=batch_size, shuffle=True),
         DataLoader(val_set, batch_size=batch_size, shuffle=False),
+        DataLoader(test_set, batch_size=batch_size, shuffle=False),
     )
 
 
@@ -198,10 +228,14 @@ def evaluate_model(model: nn.Module, loader: DataLoader, task: str, device: torc
             "mse": mse(predictions, y),
             "mae": mae(predictions, y),
             "rmse": rmse(predictions, y),
+            "mape": mape(predictions, y),
         }
         if task == "binary":
             metrics["accuracy"] = binary_accuracy(predictions, y)
+            metrics["balanced_accuracy"] = balanced_binary_accuracy(predictions, y)
             metrics["auroc"] = binary_auroc(predictions, y)
+            metrics["auprc"] = binary_auprc(predictions, y)
+            metrics["f1"] = binary_f1(predictions, y)
         elif task == "multiclass":
             metrics["accuracy"] = multiclass_accuracy(predictions, y)
         if "substrates" in output:
@@ -213,21 +247,81 @@ def evaluate_model(model: nn.Module, loader: DataLoader, task: str, device: torc
     return {name: value / max(counts[name], 1) for name, value in accum.items()}
 
 
-def row_for(dataset: str, model_name: str, train_loss: float | None, metrics: dict[str, float], elapsed: float) -> dict:
+def git_commit() -> str:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=ROOT.parent,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return result.stdout.strip()
+    except Exception:
+        return "unknown"
+
+
+def row_for(args: argparse.Namespace, split: str, task: str, model_name: str, train_loss: float | None, metrics: dict[str, float], elapsed: float) -> dict:
     row = {
-        "dataset": dataset,
+        "dataset": args.dataset,
+        "split": split,
+        "task": task,
         "model": model_name,
+        "seed": str(args.seed),
+        "epochs": str(args.epochs),
+        "batch_size": str(args.batch_size),
+        "lr": f"{args.lr:.8g}",
+        "num_nodes": str(args.num_nodes),
+        "state_dim": str(args.state_dim),
+        "hidden_dim": str(args.hidden_dim),
+        "git_commit": git_commit(),
         "train_loss": "" if train_loss is None else f"{train_loss:.8f}",
         "seconds": f"{elapsed:.3f}",
     }
-    for metric in ["mse", "mae", "rmse", "accuracy", "auroc", "substrate_motion"]:
+    for metric in [
+        "mse",
+        "mae",
+        "rmse",
+        "mape",
+        "accuracy",
+        "balanced_accuracy",
+        "auroc",
+        "auprc",
+        "f1",
+        "substrate_motion",
+    ]:
         row[metric] = "" if metric not in metrics else f"{metrics[metric]:.8f}"
     return row
 
 
 def write_rows(path: Path, rows: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    fields = ["dataset", "model", "train_loss", "mse", "mae", "rmse", "accuracy", "auroc", "substrate_motion", "seconds"]
+    fields = [
+        "dataset",
+        "split",
+        "task",
+        "model",
+        "seed",
+        "epochs",
+        "batch_size",
+        "lr",
+        "num_nodes",
+        "state_dim",
+        "hidden_dim",
+        "git_commit",
+        "train_loss",
+        "mse",
+        "mae",
+        "rmse",
+        "mape",
+        "accuracy",
+        "balanced_accuracy",
+        "auroc",
+        "auprc",
+        "f1",
+        "substrate_motion",
+        "seconds",
+    ]
     with path.open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
@@ -264,12 +358,16 @@ def main() -> None:
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--models", default="scd,ablations,baselines")
     parser.add_argument("--output", type=Path, default=Path("outputs/results.csv"))
+    parser.add_argument("--split-file", type=Path, default=None)
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
     dataset, task = build_dataset(args)
-    train_loader, val_loader = split_loaders(dataset, args.batch_size, args.seed)
+    split_path = args.split_file
+    if split_path is None:
+        split_path = Path("outputs/splits") / f"{args.dataset}_{args.synthetic_task}_seed{args.seed}.json"
+    train_loader, val_loader, test_loader = split_loaders(dataset, args.batch_size, args.seed, split_path)
     input_dim, output_dim = infer_shapes(dataset)
     device = torch.device(args.device)
     selected = {part.strip().lower() for part in args.models.split(",") if part.strip()}
@@ -291,8 +389,10 @@ def main() -> None:
             use_regularizers=True,
         )
         metrics = evaluate_model(trained_scd, val_loader, task, device)
+        test_metrics = evaluate_model(trained_scd, test_loader, task, device)
         elapsed = time.perf_counter() - start
-        rows.append(row_for(args.dataset, "SCD", train_loss, metrics, elapsed))
+        rows.append(row_for(args, "val", task, "SCD", train_loss, metrics, elapsed))
+        rows.append(row_for(args, "test", task, "SCD", train_loss, test_metrics, elapsed))
 
     if "ablations" in selected:
         assert trained_scd is not None
@@ -303,7 +403,10 @@ def main() -> None:
         }.items():
             start = time.perf_counter()
             metrics = evaluate_model(model, val_loader, task, device)
-            rows.append(row_for(args.dataset, name, None, metrics, time.perf_counter() - start))
+            test_metrics = evaluate_model(model, test_loader, task, device)
+            elapsed = time.perf_counter() - start
+            rows.append(row_for(args, "val", task, name, None, metrics, elapsed))
+            rows.append(row_for(args, "test", task, name, None, test_metrics, elapsed))
 
     if "baselines" in selected:
         for name, model in build_baselines(input_dim, output_dim, args).items():
@@ -320,13 +423,16 @@ def main() -> None:
                 use_regularizers=False,
             )
             metrics = evaluate_model(model, val_loader, task, device)
-            rows.append(row_for(args.dataset, name, train_loss, metrics, time.perf_counter() - start))
+            test_metrics = evaluate_model(model, test_loader, task, device)
+            elapsed = time.perf_counter() - start
+            rows.append(row_for(args, "val", task, name, train_loss, metrics, elapsed))
+            rows.append(row_for(args, "test", task, name, train_loss, test_metrics, elapsed))
 
     write_rows(args.output, rows)
     for row in rows:
         print(
             f"{row['model']} mse={row['mse']} mae={row['mae']} "
-            f"acc={row['accuracy']} auroc={row['auroc']} motion={row['substrate_motion']}"
+            f"split={row['split']} acc={row['accuracy']} auroc={row['auroc']} motion={row['substrate_motion']}"
         )
     print(f"Wrote {args.output}")
 

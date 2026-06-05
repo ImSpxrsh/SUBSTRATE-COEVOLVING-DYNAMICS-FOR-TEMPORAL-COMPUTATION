@@ -7,7 +7,18 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from .losses import total_loss
-from src.evaluation.metrics import binary_accuracy, binary_auroc, mae, mse, multiclass_accuracy, rmse
+from src.evaluation.metrics import (
+    balanced_binary_accuracy,
+    binary_accuracy,
+    binary_auprc,
+    binary_auroc,
+    binary_f1,
+    mae,
+    mape,
+    mse,
+    multiclass_accuracy,
+    rmse,
+)
 
 
 def check_gradient_health(model: nn.Module) -> bool:
@@ -81,10 +92,14 @@ class Trainer:
                 "mse": mse(predictions, y),
                 "mae": mae(predictions, y),
                 "rmse": rmse(predictions, y),
+                "mape": mape(predictions, y),
             }
             if self.task == "binary":
                 metrics["accuracy"] = binary_accuracy(predictions, y)
+                metrics["balanced_accuracy"] = balanced_binary_accuracy(predictions, y)
                 metrics["auroc"] = binary_auroc(predictions, y)
+                metrics["auprc"] = binary_auprc(predictions, y)
+                metrics["f1"] = binary_f1(predictions, y)
             elif self.task == "multiclass":
                 metrics["accuracy"] = multiclass_accuracy(predictions, y)
             for name, value in metrics.items():

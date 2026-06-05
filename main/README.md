@@ -53,6 +53,30 @@ frozen-feedback, and no-projection ablations using the trained SCD weights, and
 writes a table with MSE/MAE/RMSE, task-specific classification metrics, and
 substrate motion.
 
+For paper-style runs, use fixed split files and multiple seeds:
+
+```bash
+for seed in 0 1 2; do
+  python experiments/run_benchmark.py \
+    --dataset metr-la \
+    --data data/traffic/metr-la.h5 \
+    --epochs 20 \
+    --seed $seed \
+    --split-file outputs/splits/metr_la_seed${seed}.json \
+    --output outputs/metr_la_seed${seed}.csv
+done
+
+python experiments/aggregate_results.py outputs/metr_la_seed*.csv \
+  --output outputs/metr_la_aggregate.csv \
+  --markdown outputs/metr_la_aggregate.md
+
+python experiments/plot_results.py \
+  --input outputs/metr_la_seed0.csv \
+  --metric mse \
+  --split test \
+  --output outputs/plots/metr_la_mse.png
+```
+
 Pathfinder / LRA-style:
 
 ```bash
