@@ -13,6 +13,7 @@ python experiments/run_synthetic.py --smoke --task delayed_copy
 python experiments/run_synthetic.py --smoke --task delayed_copy --irregular
 python experiments/run_ablations.py --smoke --task delayed_copy
 python experiments/run_baselines.py --smoke --task delayed_copy
+python experiments/run_benchmark.py --smoke --dataset synthetic --epochs 1 --output outputs/synthetic_smoke.csv
 ```
 
 ## Real Dataset Loaders
@@ -38,6 +39,19 @@ python experiments/run_traffic.py --dataset metr-la --data /path/to/metr-la.h5
 Traffic files may be `.npz`, numeric `.csv`, or DCRNN-style `.h5` when
 `pandas`/`tables` are installed. The loader creates sliding windows for
 forecasting with `--history-len` and `--horizon`.
+
+Benchmark CSV:
+
+```bash
+python experiments/run_benchmark.py --dataset metr-la --data data/traffic/metr-la.h5 --epochs 5 --output outputs/metr_la_results.csv
+python experiments/run_benchmark.py --dataset pems-bay --data data/traffic/pems-bay.h5 --epochs 5 --output outputs/pems_bay_results.csv
+python experiments/run_benchmark.py --dataset physionet2012 --root data/physionet2012 --split a --epochs 5 --output outputs/physionet_a_results.csv
+```
+
+The benchmark runner trains SCD and baselines, evaluates frozen-substrate,
+frozen-feedback, and no-projection ablations using the trained SCD weights, and
+writes a table with MSE/MAE/RMSE, task-specific classification metrics, and
+substrate motion.
 
 Pathfinder / LRA-style:
 
