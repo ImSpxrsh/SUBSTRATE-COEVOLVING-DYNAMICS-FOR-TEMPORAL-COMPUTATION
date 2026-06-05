@@ -1,0 +1,49 @@
+model:
+  state_dim: 64
+  substrate_dim: 32
+  input_dim: null
+  output_dim: null
+  hidden_dim: 128
+  encoder_type: gru
+  window_size: 10
+  flow_mode: nodewise
+  projection_mode: symmetric
+  substrate_init_mode: low_rank
+  low_rank_r: 8
+  readout_mode: state_and_substrate
+  use_continuous_time: false
+  dt: 0.1
+  use_gradient_checkpointing: false
+  interaction_temperature_init: null
+  diffusion_weight_init: 0.1
+
+substrate_update:
+  update_mode: attention
+  log_alpha_init: -2.303
+  log_beta_init: -4.605
+  log_gamma_init: -2.996
+  factored_rank: 16
+  use_factored_s: true
+
+projection:
+  mode: symmetric
+  eps_spd: 1.0e-4
+  topk_k: 8
+  topk_tau: 50.0
+
+training:
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  max_epochs: 200
+  batch_size: 32
+  grad_clip: 1.0
+  patience: 20
+  use_amp: true
+  lambda_x: 0.01
+  lambda_theta: 0.01
+  lambda_grad: 0.001
+  lambda_coupling: 0.0
+  scheduler: cosine_warm_restarts
+  T_0: 50
+  T_mult: 2
+
