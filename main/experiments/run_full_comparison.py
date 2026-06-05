@@ -34,7 +34,7 @@ from src.baselines import (
     ReservoirBaseline,
     VanillaRNNBaseline,
 )
-from src.data.synthetic import DelayedCopyDataset, DelayedSumDataset, RegimeSwitchDataset
+from src.data.synthetic import DelayedCopyDataset, DelayedSumDataset, IrregularDelayedCopyDataset, RegimeSwitchDataset
 from src.model.scd_model import SCDConfig, SCDModel
 from src.training.trainer import Trainer
 
@@ -43,10 +43,13 @@ from src.training.trainer import Trainer
 # ──────────────────────────────────────────────
 
 TASK_CONFIGS = {
-    "delayed_copy": {"delay": 8},
-    "delayed_sum": {"delay": 8},
-    "regime_switch": {"delay": 5},
+    "delayed_copy":           {"delay": 8},
+    "delayed_sum":            {"delay": 8},
+    "regime_switch":          {"delay": 5},
+    "irregular_delayed_copy": {"delay": 8},
 }
+
+ALL_TASKS = list(TASK_CONFIGS.keys())
 
 
 def build_dataset(task: str, smoke: bool, seed: int):
@@ -60,6 +63,8 @@ def build_dataset(task: str, smoke: bool, seed: int):
         return DelayedSumDataset(**kw)
     if task == "regime_switch":
         return RegimeSwitchDataset(**kw)
+    if task == "irregular_delayed_copy":
+        return IrregularDelayedCopyDataset(**kw)
     raise ValueError(task)
 
 
@@ -80,109 +85,118 @@ def split_loaders(dataset, batch_size: int, seed: int):
 # Model factories
 # ──────────────────────────────────────────────
 
-def make_scd(input_dim: int, output_dim: int, smoke: bool) -> SCDModel:
-    cfg = SCDConfig(
-        input_dim=input_dim,
-        output_dim=output_dim,
-        num_nodes=16 if smoke else 32,
-        state_dim=32 if smoke else 64,
-        hidden_dim=64 if smoke else 128,
-        window_size=8 if smoke else 16,
-        low_rank_r=4 if smoke else 8,
-        factored_rank=8 if smoke else 16,
-        projection_mode="symmetric",
-        update_mode="attention",
-        use_gradient_checkpointing=not smoke,
-    )
+def _auto_device() -> torch.device:
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def make_scd(input_dim: int, output_dim: int, smoke: bool, small: bool = False) -> SCDModel:
+    if small:
+        # Matched-parameter variant (~3.4K params, comparable to VanillaRNN).
+        cfg = SCDConfig(
+            input_dim=input_dim, output_dim=output_dim,
+            num_nodes=4, state_dim=8, hidden_dim=16,
+            window_size=4, low_rank_r=2, factored_rank=4,
+            projection_mode="symmetric", update_mode="attention",
+        )
+    else:
+        cfg = SCDConfig(
+            input_dim=input_dim,
+            output_dim=output_dim,
+            num_nodes=16 if smoke else 32,
+            state_dim=32 if smoke else 64,
+            hidden_dim=64 if smoke else 128,
+            window_size=8 if smoke else 16,
+            low_rank_r=4 if smoke else 8,
+            factored_rank=8 if smoke else 16,
+            projection_mode="symmetric",
+            update_mode="attention",
+        )
     return SCDModel(cfg)
 
 
 def make_baselines(input_dim: int, output_dim: int, smoke: bool) -> dict[str, nn.Module]:
     h = 64 if smoke else 128
     return {
-        "VanillaRNN": VanillaRNNBaseline(input_dim, output_dim, hidden_dim=h),
-        "NeuralODE": NeuralODEBaseline(input_dim, output_dim, hidden_dim=h),
-        "NeuralCDE": NeuralCDEBaseline(input_dim, output_dim, hidden_dim=h),
-        "Reservoir": ReservoirBaseline(input_dim, output_dim, hidden_dim=h * 2),
-        "PlasticNetwork": PlasticNetworkBaseline(input_dim, output_dim, hidden_dim=h),
-        "EvolveGCN": EvolveGCNBaseline(input_dim, output_dim, num_nodes=8, hidden_dim=h),
+        "VanillaRNN":    VanillaRNNBaseline(input_dim, output_dim, hidden_dim=h),
+        "NeuralODE":     NeuralODEBaseline(input_dim, output_dim, hidden_dim=h),
+        "NeuralCDE":     NeuralCDEBaseline(input_dim, output_dim, hidden_dim=h),
+        "Reservoir":     ReservoirBaseline(input_dim, output_dim, hidden_dim=h * 2),
+        "PlasticNetwork":PlasticNetworkBaseline(input_dim, output_dim, hidden_dim=h),
+        "EvolveGCN":     EvolveGCNBaseline(input_dim, output_dim, num_nodes=8, hidden_dim=h),
     }
 
 
-# ──────────────────────────────────────────────
-# Generic baseline training loop
-# ──────────────────────────────────────────────
+class _CompatModel(nn.Module):
+    """Wraps a baseline so Trainer can call model(u, timestamps, y)."""
+    def __init__(self, base: nn.Module) -> None:
+        super().__init__()
+        self.base = base
+    def forward(self, u, timestamps, y=None):
+        try:
+            return self.base(u, timestamps, y)
+        except TypeError:
+            return self.base(u, timestamps)
+    def parameters(self, recurse=True):
+        return self.base.parameters(recurse=recurse)
+    def state_dict(self, *a, **kw):
+        return self.base.state_dict(*a, **kw)
+    def load_state_dict(self, *a, **kw):
+        return self.base.load_state_dict(*a, **kw)
+    def train(self, mode=True):
+        self.base.train(mode); return super().train(mode)
+    def eval(self):
+        self.base.eval(); return super().eval()
 
-def train_baseline(
+
+def train_with_trainer(
     model: nn.Module,
     train_loader: DataLoader,
     val_loader: DataLoader,
     epochs: int,
     lr: float,
     patience: int,
-) -> None:
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
-    import math
-
-    def lr_lambda(epoch: int) -> float:
-        warmup = 5
-        if epoch < warmup:
-            return float(epoch + 1) / warmup
-        progress = (epoch - warmup) / max(epochs - warmup, 1)
-        return 0.5 * (1.0 + math.cos(math.pi * progress))
-
-    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
-    best_val = float("inf")
-    best_state: dict | None = None
-    no_improve = 0
-
-    for epoch in range(epochs):
-        model.train()
-        for u, timestamps, y in train_loader:
-            optimizer.zero_grad(set_to_none=True)
-            out = model(u, timestamps)
-            loss = (out["predictions"] - y).pow(2).mean()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            optimizer.step()
-        scheduler.step()
-
-        model.eval()
-        val_mse = 0.0
-        count = 0
-        with torch.no_grad():
-            for u, timestamps, y in val_loader:
-                out = model(u, timestamps)
-                val_mse += float((out["predictions"] - y).pow(2).mean())
-                count += 1
-        val_mse /= max(count, 1)
-
-        if val_mse < best_val - 1e-6:
-            best_val = val_mse
-            no_improve = 0
-            best_state = {k: v.clone() for k, v in model.state_dict().items()}
-        else:
-            no_improve += 1
-            if no_improve >= patience:
-                break
-
-    if best_state is not None:
-        model.load_state_dict(best_state)
+    device: torch.device,
+    task: str = "regression",
+) -> list[dict]:
+    wrap = model if isinstance(model, SCDModel) else _CompatModel(model)
+    trainer = Trainer(
+        wrap, lr=lr, grad_clip=1.0, weight_decay=1e-4,
+        device=device, task=task, patience=patience,
+        scheduler="cosine", warmup_epochs=min(5, epochs // 4),
+        mixed_precision=True,
+    )
+    return trainer.fit(train_loader, val_loader, epochs=epochs)
 
 
 @torch.no_grad()
-def eval_baseline(model: nn.Module, loader: DataLoader) -> dict[str, float]:
+def eval_model(model: nn.Module, loader: DataLoader, device: torch.device) -> dict[str, float]:
+    model.to(device)
     model.eval()
-    total_mse = total_mae = 0.0
+    total_mse = total_mae = total_motion = 0.0
     count = 0
+    is_scd = isinstance(model, SCDModel)
     for u, timestamps, y in loader:
-        out = model(u, timestamps)
+        u, timestamps, y = u.to(device), timestamps.to(device), y.to(device)
+        if is_scd:
+            out = model(u, timestamps, return_trajectories=False)
+            motion = float(out.get("substrate_motion_scalar", torch.tensor(0.0)).detach())
+        else:
+            try:
+                out = model(u, timestamps, y)
+            except TypeError:
+                out = model(u, timestamps)
+            motion = 0.0
         pred = out["predictions"]
         total_mse += float((pred - y).pow(2).mean())
         total_mae += float((pred - y).abs().mean())
+        total_motion += motion
         count += 1
-    denom = max(count, 1)
-    return {"mse": total_mse / denom, "mae": total_mae / denom, "substrate_motion": 0.0}
+    d = max(count, 1)
+    return {"mse": total_mse / d, "mae": total_mae / d, "substrate_motion": total_motion / d}
 
 
 # ──────────────────────────────────────────────
@@ -198,6 +212,7 @@ def run_one(
     lr: float,
     patience: int,
     verbose: bool,
+    device: torch.device,
 ) -> list[dict]:
     torch.manual_seed(seed)
     dataset = build_dataset(task, smoke, seed)
@@ -208,45 +223,40 @@ def run_one(
 
     rows: list[dict] = []
 
-    # ── SCD ──────────────────────────────────────
-    t0 = time.time()
-    scd = make_scd(input_dim, output_dim, smoke)
-    trainer = Trainer(
-        scd,
-        lr=lr,
-        grad_clip=1.0,
-        weight_decay=1e-4,
-        patience=patience,
-        scheduler="cosine",
-        warmup_epochs=5,
-    )
-    history = trainer.fit(train_loader, val_loader, epochs=epochs)
-    test_metrics = trainer.evaluate(test_loader)
-    val_metrics = trainer.evaluate(val_loader)
-    elapsed = time.time() - t0
-    if verbose:
-        best_epoch = min(history, key=lambda r: r.get("val_mse", r["train_loss"]))
-        print(
-            f"  SCD  task={task} seed={seed}  "
-            f"val_mse={val_metrics['mse']:.5f}  test_mse={test_metrics['mse']:.5f}  "
-            f"M_θ={test_metrics['substrate_motion']:.5f}  "
-            f"epochs={int(best_epoch['epoch'])+1}/{epochs}  t={elapsed:.0f}s"
-        )
-    for split, m in [("val", val_metrics), ("test", test_metrics)]:
-        rows.append({"dataset": task, "split": split, "model": "SCD", "seed": seed, **m})
+    # ── SCD (full) and SCD-small (matched params) ─────────────────────────────
+    for scd_name, small in [("SCD", False), ("SCD-small", True)]:
+        t0 = time.time()
+        scd = make_scd(input_dim, output_dim, smoke, small=small)
+        history = train_with_trainer(scd, train_loader, val_loader, epochs, lr, patience, device)
+        val_m  = eval_model(scd, val_loader, device)
+        test_m = eval_model(scd, test_loader, device)
+        elapsed = time.time() - t0
+        if verbose:
+            best_epoch = min(history, key=lambda r: r.get("val_mse", r["train_loss"]))
+            n_params = sum(p.numel() for p in scd.parameters())
+            print(
+                f"  {scd_name:<16} task={task} seed={seed}  "
+                f"val={val_m['mse']:.5f}  test={test_m['mse']:.5f}  "
+                f"M_θ={test_m['substrate_motion']:.5f}  "
+                f"params={n_params:,}  epochs={int(best_epoch['epoch'])+1}/{epochs}  t={elapsed:.0f}s"
+            )
+        for split, m in [("val", val_m), ("test", test_m)]:
+            rows.append({"dataset": task, "split": split, "model": scd_name, "seed": seed, **m})
 
     # ── Baselines ────────────────────────────────
     baselines = make_baselines(input_dim, output_dim, smoke)
     for name, model in baselines.items():
         t0 = time.time()
-        train_baseline(model, train_loader, val_loader, epochs=epochs, lr=lr, patience=patience)
-        b_val = eval_baseline(model, val_loader)
-        b_test = eval_baseline(model, test_loader)
+        train_with_trainer(model, train_loader, val_loader, epochs, lr, patience, device)
+        b_val  = eval_model(model, val_loader, device)
+        b_test = eval_model(model, test_loader, device)
         elapsed = time.time() - t0
         if verbose:
+            n_params = sum(p.numel() for p in model.parameters())
             print(
                 f"  {name:<16} task={task} seed={seed}  "
-                f"val_mse={b_val['mse']:.5f}  test_mse={b_test['mse']:.5f}  t={elapsed:.0f}s"
+                f"val={b_val['mse']:.5f}  test={b_test['mse']:.5f}  "
+                f"params={n_params:,}  t={elapsed:.0f}s"
             )
         for split, m in [("val", b_val), ("test", b_test)]:
             rows.append({"dataset": task, "split": split, "model": name, "seed": seed, **m})
@@ -336,21 +346,23 @@ def make_latex_table(
     tasks: list[str],
     sig: dict[tuple[str, str], tuple[float, str]] | None = None,
 ) -> str:
-    models_order = ["SCD", "VanillaRNN", "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN"]
-    baselines_order = [m for m in models_order if m != "SCD"]
+    models_order = ["SCD", "SCD-small", "VanillaRNN", "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN"]
+    baselines_order = [m for m in models_order if not m.startswith("SCD")]
     display_names = {
-        "SCD": r"\textbf{SCD (ours)}",
-        "VanillaRNN": "GRU",
-        "NeuralODE": "Neural ODE",
-        "NeuralCDE": "Neural CDE",
-        "Reservoir": "Reservoir",
-        "PlasticNetwork": "Plastic Net",
-        "EvolveGCN": "EvolveGCN",
+        "SCD":           r"\textbf{SCD (ours)}",
+        "SCD-small":     r"\textbf{SCD-small (ours)}",
+        "VanillaRNN":    "GRU",
+        "NeuralODE":     "Neural ODE",
+        "NeuralCDE":     "Neural CDE",
+        "Reservoir":     "Reservoir",
+        "PlasticNetwork":"Plastic Net",
+        "EvolveGCN":     "EvolveGCN",
     }
     task_display = {
-        "delayed_copy": "Delayed Copy",
-        "delayed_sum": "Delayed Sum",
-        "regime_switch": "Regime Switch",
+        "delayed_copy":           "Delayed Copy",
+        "delayed_sum":            "Delayed Sum",
+        "regime_switch":          "Regime Switch",
+        "irregular_delayed_copy": "Irregular Copy",
     }
 
     col_spec = "l" + "".join(["r" for _ in tasks])
@@ -434,7 +446,7 @@ def aggregate(rows: list[dict]) -> dict[tuple[str, str, str], dict]:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--tasks", nargs="+", default=["delayed_copy", "delayed_sum", "regime_switch"])
+    parser.add_argument("--tasks", nargs="+", default=ALL_TASKS)
     parser.add_argument("--seeds", type=int, default=3)
     parser.add_argument("--epochs", type=int, default=150)
     parser.add_argument("--batch-size", type=int, default=16)
@@ -452,6 +464,12 @@ def main() -> None:
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     verbose = not args.quiet
+
+    # Auto-detect device.
+    device = _auto_device()
+    if verbose:
+        print(f"Device: {device}")
+
     all_rows: list[dict] = []
 
     for task in args.tasks:
@@ -459,14 +477,9 @@ def main() -> None:
             print(f"\n{'─'*60}\nTask: {task}\n{'─'*60}")
         for seed in range(args.seeds):
             rows = run_one(
-                task=task,
-                seed=seed,
-                epochs=args.epochs,
-                smoke=args.smoke,
-                batch_size=args.batch_size,
-                lr=args.lr,
-                patience=args.patience,
-                verbose=verbose,
+                task=task, seed=seed, epochs=args.epochs, smoke=args.smoke,
+                batch_size=args.batch_size, lr=args.lr, patience=args.patience,
+                verbose=verbose, device=device,
             )
             all_rows.extend(rows)
 
@@ -482,7 +495,7 @@ def main() -> None:
 
     # Aggregate.
     agg = aggregate(all_rows)
-    baselines_list = ["VanillaRNN", "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN"]
+    baselines_list = ["SCD-small", "VanillaRNN", "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN"]
 
     # Statistical significance tests.
     sig = compute_significance(all_rows, args.tasks, baselines_list)
@@ -492,13 +505,13 @@ def main() -> None:
     print("\n── Test MSE (mean ± std) ──────────────────────────────────")
     header = f"{'Model':<18}" + "".join(f"{t:<22}" for t in args.tasks)
     print(header)
-    models_order = ["SCD", "VanillaRNN", "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN"]
+    models_order = ["SCD", "SCD-small", "VanillaRNN", "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN"]
     for model in models_order:
         row_str = f"{model:<18}"
         for task in args.tasks:
             key = (task, "test", model)
             if key in agg:
-                stars = sig.get((task, model), (1.0, ""))[1] if model != "SCD" else ""
+                stars = sig.get((task, model), (1.0, ""))[1] if not model.startswith("SCD") else ""
                 row_str += f"{agg[key]['mse_mean']:.5f} ± {agg[key]['mse_std']:.5f} {stars:<4}  "
             else:
                 row_str += f"{'—':<22}"

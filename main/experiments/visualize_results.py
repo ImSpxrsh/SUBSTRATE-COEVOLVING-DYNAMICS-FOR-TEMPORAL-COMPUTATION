@@ -567,9 +567,67 @@ def fig_lorenz_prediction(out_dir: Path) -> Path | None:
 
 # ── main ─────────────────────────────────────────────────────────────────────
 
+def fig_multi_task_summary(csv_paths: list[Path], out_dir: Path) -> Path | None:
+    """Bar chart of SCD vs best baseline across multiple task CSVs."""
+    all_data: list[dict] = []
+    for p in csv_paths:
+        if p.exists():
+            for row in load_csv(p):
+                if row.get("split") == "test":
+                    all_data.append(row)
+    if not all_data:
+        return None
+
+    tasks = list(dict.fromkeys(r["dataset"] + "/" + r.get("task", r["dataset"]) for r in all_data))
+    # Simpler: group by (dataset, synthetic_task) or just dataset.
+    from collections import defaultdict
+    by_task: dict[str, dict[str, float]] = defaultdict(dict)
+    for row in all_data:
+        task_key = f"{row.get('task','?')} ({row['dataset']})" if row.get("task") else row["dataset"]
+        m = _f(row, "mse")
+        if m is not None:
+            by_task[task_key][row["model"]] = m
+
+    if not by_task:
+        return None
+
+    task_names = sorted(by_task.keys())
+    n_tasks = len(task_names)
+    fig, axes = plt.subplots(1, n_tasks, figsize=(max(5, n_tasks * 3.5), 4), sharey=False)
+    if n_tasks == 1:
+        axes = [axes]
+    fig.suptitle("SCD vs Baselines — Multi-task Summary", fontsize=12, fontweight="bold")
+
+    for ax, task_name in zip(axes, task_names):
+        model_mse = by_task[task_name]
+        best_mse = min(model_mse.values())
+        sorted_models = sorted(model_mse, key=lambda m: (0 if m.startswith("SCD") else 1, model_mse[m]))
+        vals = [model_mse[m] for m in sorted_models]
+        colours = [COLOURS.get(m, "#94A3B8") for m in sorted_models]
+        hatches = ["///" if m in ABLATIONS else "" for m in sorted_models]
+        bars = ax.bar(sorted_models, vals, color=colours, hatch=hatches,
+                      edgecolor="white", linewidth=0.7, zorder=3)
+        for bar, val, m in zip(bars, vals, sorted_models):
+            ax.text(bar.get_x() + bar.get_width() / 2, val + best_mse * 0.02,
+                    f"{val:.3f}", ha="center", va="bottom", fontsize=7,
+                    fontweight="bold" if abs(val - best_mse) < 1e-8 else "normal")
+        ax.set_title(task_name, fontsize=9, fontweight="bold")
+        ax.tick_params(axis="x", rotation=40, labelsize=7.5)
+        ax.set_ylabel("Test MSE" if ax is axes[0] else "")
+        ax.grid(True, axis="y", alpha=0.2)
+
+    fig.tight_layout()
+    out = out_dir / "multi_task_summary.png"
+    fig.savefig(out, bbox_inches="tight")
+    plt.close(fig)
+    return out
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--compare", nargs="*", type=Path, default=None,
+                        help="Additional CSV files for multi-task summary figure")
     parser.add_argument("--out-dir", type=Path, default=None)
     parser.add_argument("--show", action="store_true", help="Open figures after saving (macOS)")
     parser.add_argument("--lorenz-pred", action="store_true", help="Also generate Lorenz prediction figure (slow)")
@@ -610,6 +668,9 @@ def main() -> None:
     ]
     if args.lorenz_pred and "lorenz" in dataset:
         steps.append(("Lorenz prediction curves", lambda: fig_lorenz_prediction(out_dir)))
+    if args.compare is not None:
+        all_csvs = [args.input] + list(args.compare)
+        steps.append(("Multi-task summary", lambda: fig_multi_task_summary(all_csvs, out_dir)))
 
     for label, fn in steps:
         if console:

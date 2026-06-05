@@ -298,11 +298,16 @@ def evaluate_model(model: nn.Module, loader: DataLoader, task: str, device: torc
     model.eval()
     accum: dict[str, float] = {}
     counts: dict[str, int] = {}
+    is_scd = isinstance(model, SCDModel)
     for u, timestamps, y in loader:
         u = u.to(device)
         timestamps = timestamps.to(device)
         y = y.to(device)
-        output = _forward(model, u, timestamps, y)
+        # Use streaming eval for SCD to avoid buffering the full (B,T,n,n) substrate.
+        if is_scd:
+            output = model(u, timestamps, return_trajectories=False)
+        else:
+            output = _forward(model, u, timestamps, y)
         predictions = output["predictions"]
         metrics = {
             "mse": mse(predictions, y),
@@ -318,11 +323,15 @@ def evaluate_model(model: nn.Module, loader: DataLoader, task: str, device: torc
             metrics["f1"] = binary_f1(predictions, y)
         elif task == "multiclass":
             metrics["accuracy"] = multiclass_accuracy(predictions, y)
-        if "substrates" in output:
+        # substrate_motion returned as scalar when streaming, or computed from traj.
+        if "substrate_motion_scalar" in output:
+            metrics["substrate_motion"] = output["substrate_motion_scalar"]
+        elif "substrates" in output:
             metrics["substrate_motion"] = substrate_motion(output["substrates"])
         for name, value in metrics.items():
-            if torch.isfinite(value):
-                accum[name] = accum.get(name, 0.0) + float(value.detach())
+            v = value if isinstance(value, torch.Tensor) else torch.tensor(value)
+            if torch.isfinite(v):
+                accum[name] = accum.get(name, 0.0) + float(v.detach())
                 counts[name] = counts.get(name, 0) + 1
     return {name: value / max(counts[name], 1) for name, value in accum.items()}
 
@@ -472,8 +481,8 @@ def _print_rich_summary(rows: list[dict], dataset: str, device: torch.device) ->
         elif task == "multiclass":
             table.add_column("Acc ↑", justify="right", min_width=9)
 
-        table.add_column("M_Θ (motion)", justify="right", min_width=12)
-        table.add_column("Time (s)", justify="right", min_width=9)
+        table.add_column("M_Θ (motion)", justify="right", min_width=13)
+        table.add_column("Time (s)", justify="right", min_width=10)
 
         # Find best MSE to highlight
         mse_vals = [float(r["mse"]) for r in split_rows if r["mse"]]
@@ -655,6 +664,11 @@ def main() -> None:
             elapsed = time.perf_counter() - start
             rows.append(row_for(args, "val", task, name, train_loss, metrics, elapsed))
             rows.append(row_for(args, "test", task, name, train_loss, test_metrics, elapsed))
+
+    # Save full config alongside results for reproducibility.
+    config_path = args.output.with_suffix(".config.json")
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(json.dumps(vars(args), indent=2, default=str))
 
     write_rows(args.output, rows)
 

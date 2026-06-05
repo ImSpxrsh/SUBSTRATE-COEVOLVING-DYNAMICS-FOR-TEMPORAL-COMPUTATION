@@ -1,8 +1,15 @@
-# Substrate Coevolution
+# Substrate Coevolving Dynamics for Temporal Computation
 
-Research code for a coupled dynamical system in which a latent state `x(t)` and a computational substrate `Theta(t)` co-evolve.
+Research code for a coupled dynamical system where a latent state **x(t)** and a
+computational substrate **Θ(t)** co-evolve. The substrate is not a fixed parameter —
+it is encoded from the input at t=0 and updated through differentiable equations at
+every forward pass.
 
-The substrate is not a fixed parameter. It is encoded into `Theta(0)` and recomputed through differentiable update equations at every forward pass.
+## Install
+
+```bash
+pip install -r requirements.txt
+```
 
 ## Quick Checks
 
@@ -10,79 +17,178 @@ The substrate is not a fixed parameter. It is encoded into `Theta(0)` and recomp
 pytest tests/unit/test_projection.py -v
 pytest tests/integration/test_gradients.py -v
 python experiments/run_synthetic.py --smoke --task delayed_copy
-python experiments/run_synthetic.py --smoke --task delayed_copy --irregular
 python experiments/run_ablations.py --smoke --task delayed_copy
-python experiments/run_baselines.py --smoke --task delayed_copy
-python experiments/run_benchmark.py --smoke --dataset synthetic --epochs 1 --output outputs/synthetic_smoke.csv
+python experiments/run_benchmark.py --smoke --dataset synthetic --epochs 1 --output outputs/smoke.csv
 ```
 
-## Real Dataset Loaders
+## Paper Experiments
 
-PhysioNet 2012:
+### Multi-seed synthetic comparison (produces LaTeX table + significance stars)
 
 ```bash
-python experiments/run_physionet.py --root /path/to/challenge-2012 --split a
+# Smoke test (~2 min on M-series Mac)
+python experiments/run_full_comparison.py --smoke
+
+# Paper-quality (3 seeds × 4 tasks × 8 models, ~1–2 hrs)
+python experiments/run_full_comparison.py --epochs 150 --seeds 3 \
+  --output-dir outputs/full_comparison
 ```
 
-Expected layout is `set-a/*.txt` plus `Outcomes-a.txt`. Records are parsed from
-`Time,Parameter,Value`, binned into hourly sequences, forward-filled, and paired
-with repeated mortality targets.
+Output: `outputs/full_comparison/table_synthetic.tex` — drop directly into the paper.
+Includes paired t-tests (SCD vs each baseline) with `*`/`**`/`***` significance stars.
+Also trains **SCD-small** (~3.4K params, matched to VanillaRNN) for fairness.
 
-METR-LA / PEMS-BAY:
+### Single-dataset benchmark with all figures
 
 ```bash
-python experiments/run_metr_la.py --data /path/to/metr-la.npz
-python experiments/run_pems_bay.py --data /path/to/pems-bay.npz
-python experiments/run_traffic.py --dataset metr-la --data /path/to/metr-la.h5
+python experiments/run_benchmark.py \
+  --dataset synthetic --synthetic-task regime_switch \
+  --num-samples 512 --seq-len 80 --epochs 100 \
+  --models scd,ablations,baselines \
+  --output outputs/regime_switch.csv
+
+python experiments/visualize_results.py \
+  --input outputs/regime_switch.csv --show
 ```
 
-Traffic files may be `.npz`, numeric `.csv`, or DCRNN-style `.h5` when
-`pandas`/`tables` are installed. The loader creates sliding windows for
-forecasting with `--history-len` and `--horizon`.
+Each benchmark run saves four sidecar files alongside the CSV:
+- `.history.json` — per-epoch train loss + val MSE for every model
+- `.substrates.npz` — SCD substrate trajectory for one test sample (used for heatmaps)
+- `.params.json` — parameter counts for all models
+- `.config.json` — full hyperparameter config for exact reproducibility
 
-Benchmark CSV:
+The visualizer produces 9 figures automatically:
+1. **Dashboard** — 2×2 paper-ready grid (MSE bar, motion bar, scatter, loss curves)
+2. MSE bar chart with best highlighted
+3. MSE vs Substrate Motion scatter
+4. Multi-metric grouped bars (MSE / MAE / RMSE)
+5. Substrate motion bar
+6. Learning curves (train loss + val MSE per epoch)
+7. **Substrate heatmaps** — Θ snapshots at t=0, T/4, T/2, 3T/4, T−1
+8. **Substrate motion over time** — ||ΔΘ||_F per step
+9. **Parameter efficiency** — log-scale params vs MSE scatter
+
+### Multi-task summary figure
 
 ```bash
-python experiments/run_benchmark.py --dataset metr-la --data data/traffic/metr-la.h5 --epochs 5 --output outputs/metr_la_results.csv
-python experiments/run_benchmark.py --dataset pems-bay --data data/traffic/pems-bay.h5 --epochs 5 --output outputs/pems_bay_results.csv
-python experiments/run_benchmark.py --dataset physionet2012 --root data/physionet2012 --split a --epochs 5 --output outputs/physionet_a_results.csv
+python experiments/visualize_results.py \
+  --input outputs/delayed_copy.csv \
+  --compare outputs/regime_switch.csv outputs/lorenz_results.csv \
+  --show
 ```
 
-The benchmark runner trains SCD and baselines, evaluates frozen-substrate,
-frozen-feedback, and no-projection ablations using the trained SCD weights, and
-writes a table with MSE/MAE/RMSE, task-specific classification metrics, and
-substrate motion.
+## Datasets
 
-For paper-style runs, use fixed split files and multiple seeds:
+### Synthetic (no download needed)
+
+| Task | Description |
+|------|-------------|
+| `delayed_copy` | y_t = u_{t−delay} |
+| `delayed_sum` | y_t = Σ u_{t−delay,d} |
+| `regime_switch` | Random-switch identity→negation dynamics |
+| `irregular_delayed_copy` | Delayed copy with non-uniform timestamps |
 
 ```bash
-for seed in 0 1 2; do
-  python experiments/run_benchmark.py \
-    --dataset metr-la \
-    --data data/traffic/metr-la.h5 \
-    --epochs 20 \
-    --seed $seed \
-    --split-file outputs/splits/metr_la_seed${seed}.json \
-    --output outputs/metr_la_seed${seed}.csv
-done
-
-python experiments/aggregate_results.py outputs/metr_la_seed*.csv \
-  --output outputs/metr_la_aggregate.csv \
-  --markdown outputs/metr_la_aggregate.md
-
-python experiments/plot_results.py \
-  --input outputs/metr_la_seed0.csv \
-  --metric mse \
-  --split test \
-  --output outputs/plots/metr_la_mse.png
+python experiments/run_benchmark.py --dataset synthetic --synthetic-task regime_switch \
+  --num-samples 512 --seq-len 80 --epochs 100
 ```
 
-Pathfinder / LRA-style:
+### Lorenz-63 (no download needed)
+
+Chaotic attractor — generated on the fly with RK4 integration.
 
 ```bash
-python experiments/run_pathfinder.py --root /path/to/pathfinder.npz
-python experiments/run_pathfinder.py --root /path/to/images --manifest metadata.csv
+python experiments/run_benchmark.py --dataset lorenz \
+  --num-samples 1000 --seq-len 50 --epochs 100 \
+  --output outputs/lorenz_results.csv
 ```
 
-The `.npz` form expects `images`/`labels` or `x`/`y`. Manifest mode expects CSV
-columns `path,label`; image loading uses Pillow.
+### ETT (Electricity Transformer Temperature)
+
+Download from https://github.com/zhouhaoyi/ETDataset and place under `data/ett/`.
+
+```bash
+python experiments/run_benchmark.py --dataset ett-h1 \
+  --data data/ett/ETTh1.csv --seq-len 96 --epochs 50 \
+  --output outputs/eth1_results.csv
+```
+
+Variants: `ett-h1`, `ett-h2`, `ett-m1`, `ett-m2`
+
+### UEA Multivariate Classification
+
+Download any dataset from https://www.timeseriesclassification.com and place under
+`data/uea/<DatasetName>/` as `<Name>_TRAIN.arff` + `<Name>_TEST.arff`.
+
+```bash
+python experiments/run_benchmark.py --dataset japanese-vowels \
+  --root data/uea/JapaneseVowels --epochs 50 \
+  --output outputs/japanese_vowels_results.csv
+
+# Any UEA dataset:
+python experiments/run_benchmark.py --dataset uea \
+  --root data/uea/CharacterTrajectories --uea-name CharacterTrajectories \
+  --epochs 50 --output outputs/char_traj_results.csv
+```
+
+### PhysioNet 2012
+
+```bash
+python experiments/run_benchmark.py --dataset physionet2012 \
+  --root data/physionet2012 --split a --epochs 30 \
+  --output outputs/physionet_results.csv
+```
+
+### METR-LA / PEMS-BAY
+
+```bash
+python experiments/run_benchmark.py --dataset metr-la \
+  --data data/traffic/metr-la.h5 --epochs 20 \
+  --output outputs/metr_la_results.csv
+```
+
+## Memory & Hardware
+
+Designed to run on a 16 GB MacBook (M-series). Key flags:
+
+| Flag | Effect |
+|------|--------|
+| `--low-memory` | Caps num_nodes=16, state_dim=16, hidden_dim=32, batch_size=4 |
+| `--device mps` | Force Apple Silicon GPU (auto-detected by default) |
+| `--patience 10` | Tighter early stopping to reduce wall time |
+
+Mixed precision (bfloat16 on MPS, float16 on CUDA) and gradient checkpointing
+(auto-enabled for sequences > 20 steps) are on by default.
+
+## Reproducibility
+
+Every `run_benchmark.py` run saves a `.config.json` sidecar with all hyperparameters,
+a `.history.json` with per-epoch loss curves, and a `outputs/splits/<dataset>_seed<N>.json`
+with the exact train/val/test indices. To reproduce a run exactly:
+
+```bash
+python experiments/run_benchmark.py \
+  --split-file outputs/splits/synthetic_delayed_copy_seed0.json \
+  --seed 0 --epochs 100 ...
+```
+
+## Code Layout
+
+```
+src/
+├── model/          SCD model (encoder, state_flow, substrate_update, projection, readout)
+├── baselines/      VanillaRNN, NeuralODE, NeuralCDE, Reservoir, PlasticNetwork, EvolveGCN
+├── data/           synthetic, lorenz, ett, uea, physionet, metr_la, pathfinder, csv_timeseries
+├── training/       Trainer (mixed precision, cosine LR, early stopping, grad accumulation)
+├── evaluation/     metrics, ablations (FrozenSubstrate, FrozenFeedback, NoProjection)
+└── utils/          math_utils (spd_project, normalized_laplacian, substrate_motion)
+
+experiments/
+├── run_full_comparison.py   Multi-seed paper table with significance tests
+├── run_benchmark.py         Universal harness for any dataset
+├── visualize_results.py     9-figure suite from any benchmark CSV
+├── run_synthetic.py         Quick single-task SCD run
+├── run_ablations.py         Ablation study on trained SCD
+├── plot_substrate_motion.py Per-step ||ΔΘ||_F across tasks
+└── aggregate_results.py     Combine multi-seed CSVs → mean ± std
+```
