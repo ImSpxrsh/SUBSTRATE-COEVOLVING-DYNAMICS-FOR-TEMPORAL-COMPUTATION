@@ -18,6 +18,8 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, Dataset, Subset
 
+from src.training.trainer import Trainer
+
 from src.baselines import (
     EvolveGCNBaseline,
     NeuralCDEBaseline,
@@ -65,6 +67,33 @@ def _forward(model: nn.Module, u: torch.Tensor, timestamps: torch.Tensor, y: tor
         return model(u, timestamps, y)
     except TypeError:
         return model(u, timestamps)
+
+
+class _CompatModel(nn.Module):
+    """Wraps a baseline so Trainer can call model(u, timestamps, y)."""
+    def __init__(self, base: nn.Module) -> None:
+        super().__init__()
+        self.base = base
+
+    def forward(self, u, timestamps, y=None):
+        return _forward(self.base, u, timestamps, y)
+
+    def parameters(self, recurse=True):
+        return self.base.parameters(recurse=recurse)
+
+    def state_dict(self, *a, **kw):
+        return self.base.state_dict(*a, **kw)
+
+    def load_state_dict(self, *a, **kw):
+        return self.base.load_state_dict(*a, **kw)
+
+    def train(self, mode=True):
+        self.base.train(mode)
+        return super().train(mode)
+
+    def eval(self):
+        self.base.eval()
+        return super().eval()
 
 
 def _limit_dataset(dataset: Dataset, limit: int | None) -> Dataset:
@@ -219,7 +248,7 @@ def build_baselines(input_dim: int, output_dim: int, args: argparse.Namespace) -
 
 def train_model(
     model: nn.Module,
-    loader: DataLoader,
+    train_loader: DataLoader,
     task: str,
     epochs: int,
     lr: float,
@@ -227,31 +256,40 @@ def train_model(
     grad_clip: float,
     device: torch.device,
     use_regularizers: bool,
-) -> float:
-    model.to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
-    last_loss = 0.0
-    for _ in range(epochs):
-        model.train()
-        total = 0.0
-        count = 0
-        for u, timestamps, y in loader:
-            u = u.to(device)
-            timestamps = timestamps.to(device)
-            y = y.to(device)
-            optimizer.zero_grad(set_to_none=True)
-            output = _forward(model, u, timestamps, y)
-            if use_regularizers and "states" in output and "substrates" in output:
-                loss, _ = total_loss(output, y, timestamps=timestamps, task=task)
-            else:
-                loss = prediction_loss(output["predictions"], y, task=task)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
-            optimizer.step()
-            total += float(loss.detach())
-            count += 1
-        last_loss = total / max(count, 1)
-    return last_loss
+    val_loader: DataLoader | None = None,
+    model_name: str = "",
+    patience: int = 15,
+) -> tuple[float, list[dict]]:
+    """Train using the Trainer (early stopping, cosine LR, mixed precision).
+
+    Returns (final_train_loss, epoch_history).
+    """
+    train_model_obj = model if isinstance(model, SCDModel) else _CompatModel(model)
+    trainer = Trainer(
+        train_model_obj,
+        lr=lr,
+        grad_clip=grad_clip,
+        weight_decay=weight_decay,
+        device=device,
+        task=task,
+        patience=patience,
+        scheduler="cosine",
+        warmup_epochs=min(5, epochs // 4),
+        mixed_precision=True,
+    )
+
+    try:
+        from rich.console import Console as _C
+        _C(width=None).print(
+            f"  [dim]▶[/dim] Training [bold cyan]{model_name or 'model'}[/bold cyan] "
+            f"[dim]({epochs} epochs, patience={patience})[/dim]"
+        )
+    except ImportError:
+        print(f"  Training {model_name or 'model'} ({epochs} epochs)...")
+
+    history = trainer.fit(train_loader, val_loader, epochs=epochs)
+    last_loss = history[-1]["train_loss"] if history else 0.0
+    return last_loss, history
 
 
 @torch.no_grad()
@@ -381,7 +419,7 @@ def _print_rich_summary(rows: list[dict], dataset: str, device: torch.device) ->
             print(f"{row['model']:20s} split={row['split']:5s} mse={row['mse']:10s} mae={row['mae']:10s} motion={row['substrate_motion']}")
         return
 
-    console = Console()
+    console = Console(width=None)
     console.print()
 
     for split in ("test", "val"):
@@ -503,6 +541,7 @@ def main() -> None:
     parser.add_argument("--models", default="scd,ablations,baselines")
     parser.add_argument("--output", type=Path, default=Path("outputs/results.csv"))
     parser.add_argument("--split-file", type=Path, default=None)
+    parser.add_argument("--patience", type=int, default=15, help="Early stopping patience")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--uea-name", default=None, help="Dataset name for --dataset uea")
     parser.add_argument("--stride", type=int, default=1, help="Sliding window stride for ETT")
@@ -543,22 +582,19 @@ def main() -> None:
     input_dim, output_dim = infer_shapes(dataset)
     selected = {part.strip().lower() for part in args.models.split(",") if part.strip()}
     rows: list[dict] = []
+    all_history: dict[str, list[dict]] = {}
 
     trained_scd: SCDModel | None = None
     if "scd" in selected or "ablations" in selected:
         trained_scd = build_scd(input_dim, output_dim, args)
         start = time.perf_counter()
-        train_loss = train_model(
-            trained_scd,
-            train_loader,
-            task,
-            args.epochs,
-            args.lr,
-            args.weight_decay,
-            args.grad_clip,
-            device,
-            use_regularizers=True,
+        train_loss, history = train_model(
+            trained_scd, train_loader, task, args.epochs,
+            args.lr, args.weight_decay, args.grad_clip, device,
+            use_regularizers=True, val_loader=val_loader, model_name="SCD",
+            patience=args.patience,
         )
+        all_history["SCD"] = history
         metrics = evaluate_model(trained_scd, val_loader, task, device)
         test_metrics = evaluate_model(trained_scd, test_loader, task, device)
         elapsed = time.perf_counter() - start
@@ -582,17 +618,13 @@ def main() -> None:
     if "baselines" in selected:
         for name, model in build_baselines(input_dim, output_dim, args).items():
             start = time.perf_counter()
-            train_loss = train_model(
-                model,
-                train_loader,
-                task,
-                args.epochs,
-                args.lr,
-                args.weight_decay,
-                args.grad_clip,
-                device,
-                use_regularizers=False,
+            train_loss, history = train_model(
+                model, train_loader, task, args.epochs,
+                args.lr, args.weight_decay, args.grad_clip, device,
+                use_regularizers=False, val_loader=val_loader, model_name=name,
+                patience=args.patience,
             )
+            all_history[name] = history
             metrics = evaluate_model(model, val_loader, task, device)
             test_metrics = evaluate_model(model, test_loader, task, device)
             elapsed = time.perf_counter() - start
@@ -600,8 +632,15 @@ def main() -> None:
             rows.append(row_for(args, "test", task, name, train_loss, test_metrics, elapsed))
 
     write_rows(args.output, rows)
+
+    # Save training history (loss curves) alongside the CSV.
+    history_path = args.output.with_suffix(".history.json")
+    history_path.parent.mkdir(parents=True, exist_ok=True)
+    history_path.write_text(json.dumps(all_history, indent=2))
+
     _print_rich_summary(rows, args.dataset, device)
-    print(f"\nResults CSV → {args.output}")
+    print(f"\nWrote {args.output}")
+    print(f"Training history → {history_path}")
 
 
 if __name__ == "__main__":

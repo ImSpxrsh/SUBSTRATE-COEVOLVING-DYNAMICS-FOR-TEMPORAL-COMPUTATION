@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader
 
-from .losses import total_loss
+from .losses import prediction_loss, total_loss
 from src.evaluation.metrics import (
     balanced_binary_accuracy,
     binary_accuracy,
@@ -115,7 +115,13 @@ class Trainer:
             u, timestamps, y = self._move_batch(batch)
             with ctx:
                 output = self.model(u, timestamps, y)
-                loss, _ = total_loss(output, y, timestamps=timestamps, task=self.task)
+                states_ok = output.get("states", None)
+                subs_ok = output.get("substrates", None)
+                if (states_ok is not None and subs_ok is not None
+                        and states_ok.ndim == 4 and subs_ok.ndim == 4):
+                    loss, _ = total_loss(output, y, timestamps=timestamps, task=self.task)
+                else:
+                    loss = prediction_loss(output["predictions"], y, task=self.task)
                 loss = loss / self.grad_accum_steps
             loss.backward()
             total += float(loss.detach()) * self.grad_accum_steps
@@ -144,9 +150,11 @@ class Trainer:
             # (it does not buffer the full trajectory to save memory).
             if "substrate_motion_scalar" in output:
                 motion_val = float(output["substrate_motion_scalar"].detach())
-            else:
+            elif "substrates" in output:
                 from src.utils.math_utils import substrate_motion as _sm
                 motion_val = float(_sm(output["substrates"]).detach())
+            else:
+                motion_val = 0.0
             metrics = {
                 "mse": mse(predictions, y),
                 "mae": mae(predictions, y),

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import os
 import sys
 from pathlib import Path
@@ -235,7 +236,158 @@ def fig_motion_bar(rows: list[dict], dataset: str, out_dir: Path) -> Path:
     return out
 
 
-# ── figure 5 : Lorenz prediction vs ground truth (run a quick forward pass) ───
+# ── figure 5 : learning curves from saved history JSON ───────────────────────
+
+def fig_learning_curves(history_path: Path, dataset: str, out_dir: Path) -> Path | None:
+    if not history_path.exists():
+        return None
+    with history_path.open() as f:
+        all_history: dict[str, list[dict]] = json.load(f)
+    if not all_history:
+        return None
+
+    n_models = len(all_history)
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4))
+    fig.suptitle(f"Learning Curves — {dataset}", fontsize=12, fontweight="bold")
+
+    ax_train, ax_val = axes
+    for model_name, history in all_history.items():
+        epochs = [h["epoch"] for h in history]
+        train_losses = [h["train_loss"] for h in history]
+        val_mses = [h.get("val_mse", float("nan")) for h in history]
+        c = COLOURS.get(model_name, "#94A3B8")
+        lw = 2.2 if model_name == "SCD" else 1.3
+        ls = "-" if model_name not in ABLATIONS else "--"
+        ax_train.plot(epochs, train_losses, color=c, linewidth=lw, linestyle=ls, label=model_name)
+        finite_val = [(e, v) for e, v in zip(epochs, val_mses) if not np.isnan(v)]
+        if finite_val:
+            ev, vv = zip(*finite_val)
+            ax_val.plot(ev, vv, color=c, linewidth=lw, linestyle=ls, label=model_name)
+
+    for ax, title, ylabel in [
+        (ax_train, "Training Loss", "Loss"),
+        (ax_val,   "Validation MSE", "MSE"),
+    ]:
+        ax.set_title(title, fontsize=11)
+        ax.set_xlabel("Epoch", fontsize=10)
+        ax.set_ylabel(ylabel, fontsize=10)
+        ax.legend(fontsize=8, ncol=max(1, n_models // 4), loc="upper right", framealpha=0.85)
+
+    fig.tight_layout()
+    out = out_dir / f"{dataset}_learning_curves.png"
+    fig.savefig(out, bbox_inches="tight")
+    plt.close(fig)
+    return out
+
+
+# ── figure 6 : dashboard — all 4 key plots in one paper-ready grid ───────────
+
+def fig_dashboard(rows: list[dict], dataset: str, out_dir: Path,
+                  history_path: Path | None = None) -> Path:
+    fig = plt.figure(figsize=(14, 10))
+    fig.suptitle(f"SCD Benchmark Summary — {dataset.upper()}", fontsize=14,
+                 fontweight="bold", y=0.98)
+    gs = gridspec.GridSpec(2, 2, figure=fig, hspace=0.42, wspace=0.35)
+
+    # ① MSE bar (top-left)
+    ax1 = fig.add_subplot(gs[0, 0])
+    tr = test_rows(rows)
+    models = ordered_models(tr)
+    mse_map = {r["model"]: _f(r, "mse") for r in tr}
+    vals = [mse_map.get(m) for m in models]
+    best = min(v for v in vals if v is not None)
+    colours = [COLOURS.get(m, "#94A3B8") for m in models]
+    hatches = ["///" if m in ABLATIONS else "" for m in models]
+    bars = ax1.bar(models, [v or 0 for v in vals], color=colours,
+                   hatch=hatches, edgecolor="white", linewidth=0.7, zorder=3)
+    for bar, val in zip(bars, vals):
+        if val is None: continue
+        ax1.text(bar.get_x() + bar.get_width() / 2, val + best * 0.03,
+                 f"{val:.3f}", ha="center", va="bottom", fontsize=7,
+                 fontweight="bold" if abs(val - best) < 1e-8 else "normal")
+    ax1.set_title("Test MSE  (↓ lower is better)", fontsize=10, fontweight="bold")
+    ax1.tick_params(axis="x", rotation=40, labelsize=8)
+    ax1.set_ylabel("MSE")
+    ax1.grid(True, alpha=0.2)
+
+    # ② Substrate motion bar (top-right)
+    ax2 = fig.add_subplot(gs[0, 1])
+    motion_rows = [r for r in tr if _f(r, "substrate_motion") is not None]
+    if motion_rows:
+        mot_models = ordered_models(motion_rows)
+        mot_map = {r["model"]: _f(r, "substrate_motion") for r in motion_rows}
+        mot_vals = [mot_map.get(m, 0) or 0 for m in mot_models]
+        mot_colours = [COLOURS.get(m, "#94A3B8") for m in mot_models]
+        bars2 = ax2.bar(mot_models, mot_vals, color=mot_colours,
+                        edgecolor="white", linewidth=0.7, zorder=3)
+        for bar, val in zip(bars2, mot_vals):
+            ax2.text(bar.get_x() + bar.get_width() / 2,
+                     val + max(mot_vals) * 0.02,
+                     f"{val:.4f}", ha="center", va="bottom", fontsize=7)
+        ax2.set_title("Substrate Motion M_Θ  (↑ more co-evolution)", fontsize=10, fontweight="bold")
+        ax2.tick_params(axis="x", rotation=40, labelsize=8)
+        ax2.set_ylabel("M_Θ")
+        ax2.grid(True, alpha=0.2)
+
+    # ③ MSE vs Motion scatter (bottom-left)
+    ax3 = fig.add_subplot(gs[1, 0])
+    for row in tr:
+        mse_v = _f(row, "mse")
+        mot_v = _f(row, "substrate_motion")
+        if mse_v is None: continue
+        m = row["model"]
+        c = COLOURS.get(m, "#94A3B8")
+        mx = mot_v if mot_v else 0.0
+        ax3.scatter(mx, mse_v, color=c, s=100 if m == "SCD" else 55,
+                    zorder=5 if m == "SCD" else 3,
+                    edgecolors="#1E293B" if m == "SCD" else "white",
+                    linewidths=1.5 if m == "SCD" else 0.7)
+        ax3.annotate(m, (mx, mse_v), textcoords="offset points",
+                     xytext=(5, 2), fontsize=7.5,
+                     fontweight="bold" if m == "SCD" else "normal",
+                     color=c)
+    ax3.set_xlabel("Substrate Motion M_Θ", fontsize=9)
+    ax3.set_ylabel("Test MSE", fontsize=9)
+    ax3.set_title("MSE vs Substrate Motion", fontsize=10, fontweight="bold")
+    ax3.axvline(0.001, linestyle="--", color="#CBD5E1", linewidth=1)
+    ax3.grid(True, alpha=0.2)
+
+    # ④ Learning curves (bottom-right) — from history JSON if present
+    ax4 = fig.add_subplot(gs[1, 1])
+    if history_path and history_path.exists():
+        import json as _json
+        all_hist = _json.loads(history_path.read_text())
+        for model_name, history in all_hist.items():
+            if not history: continue
+            epochs_h = [h["epoch"] for h in history]
+            val_mses = [h.get("val_mse", float("nan")) for h in history]
+            finite = [(e, v) for e, v in zip(epochs_h, val_mses) if not np.isnan(v)]
+            if not finite: continue
+            ev, vv = zip(*finite)
+            c = COLOURS.get(model_name, "#94A3B8")
+            lw = 2.0 if model_name == "SCD" else 1.2
+            ax4.plot(ev, vv, color=c, linewidth=lw,
+                     linestyle="--" if model_name in ABLATIONS else "-",
+                     label=model_name)
+        ax4.set_xlabel("Epoch", fontsize=9)
+        ax4.set_ylabel("Val MSE", fontsize=9)
+        ax4.set_title("Validation Loss Curves", fontsize=10, fontweight="bold")
+        ax4.legend(fontsize=7.5, ncol=2, loc="upper right", framealpha=0.85)
+        ax4.grid(True, alpha=0.2)
+    else:
+        ax4.text(0.5, 0.5, "Run benchmark to\ngenerate history",
+                 ha="center", va="center", transform=ax4.transAxes,
+                 fontsize=10, color="#94A3B8")
+        ax4.set_title("Validation Loss Curves", fontsize=10, fontweight="bold")
+        ax4.axis("off")
+
+    out = out_dir / f"{dataset}_dashboard.png"
+    fig.savefig(out, bbox_inches="tight", dpi=180)
+    plt.close(fig)
+    return out
+
+
+# ── figure 7 : Lorenz prediction vs ground truth (run a quick forward pass) ───
 
 def fig_lorenz_prediction(out_dir: Path) -> Path | None:
     try:
@@ -320,11 +472,15 @@ def main() -> None:
         console = None
         print(f"Generating figures → {out_dir}")
 
+    history_path = args.input.with_suffix(".history.json")
+
     steps = [
+        ("Dashboard (all-in-one)",  lambda: fig_dashboard(rows, dataset, out_dir, history_path)),
         ("MSE bar chart",           lambda: fig_mse_bar(rows, dataset, out_dir)),
         ("MSE vs Substrate Motion", lambda: fig_mse_vs_motion(rows, dataset, out_dir)),
         ("Multi-metric grouped",    lambda: fig_metrics_grouped(rows, dataset, out_dir)),
         ("Substrate motion bar",    lambda: fig_motion_bar(rows, dataset, out_dir)),
+        ("Learning curves",         lambda: fig_learning_curves(history_path, dataset, out_dir)),
     ]
     if args.lorenz_pred and "lorenz" in dataset:
         steps.append(("Lorenz prediction curves", lambda: fig_lorenz_prediction(out_dir)))
