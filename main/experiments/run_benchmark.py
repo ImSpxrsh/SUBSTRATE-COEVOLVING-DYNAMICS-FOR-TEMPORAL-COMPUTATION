@@ -258,7 +258,11 @@ def build_dataset(args: argparse.Namespace) -> tuple[Dataset, str]:
 def split_indices(n: int, seed: int, split_path: Path | None) -> dict[str, list[int]]:
     if split_path is not None and split_path.exists():
         payload = json.loads(split_path.read_text())
-        return {name: [int(i) for i in indices] for name, indices in payload.items()}
+        splits = {name: [int(i) for i in indices] for name, indices in payload.items()}
+        required = {"train", "val", "test"}
+        all_indices = [idx for indices in splits.values() for idx in indices]
+        if required.issubset(splits) and all(0 <= idx < n for idx in all_indices):
+            return splits
     indices = torch.randperm(n, generator=torch.Generator().manual_seed(seed)).tolist()
     if n < 5:
         splits = {"train": indices, "val": indices, "test": indices}
