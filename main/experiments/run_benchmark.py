@@ -370,6 +370,100 @@ def write_rows(path: Path, rows: list[dict]) -> None:
         writer.writerows(rows)
 
 
+def _print_rich_summary(rows: list[dict], dataset: str, device: torch.device) -> None:
+    try:
+        from rich.console import Console
+        from rich.table import Table
+        from rich import box
+        from rich.text import Text
+    except ImportError:
+        for row in rows:
+            print(f"{row['model']:20s} split={row['split']:5s} mse={row['mse']:10s} mae={row['mae']:10s} motion={row['substrate_motion']}")
+        return
+
+    console = Console()
+    console.print()
+
+    for split in ("test", "val"):
+        split_rows = [r for r in rows if r["split"] == split]
+        if not split_rows:
+            continue
+
+        table = Table(
+            title=f"[bold cyan]{dataset.upper()} — {split.upper()} SPLIT[/bold cyan]",
+            box=box.ROUNDED,
+            show_lines=True,
+            header_style="bold white on dark_blue",
+            title_style="bold",
+        )
+
+        table.add_column("Model", style="bold", min_width=18)
+        table.add_column("MSE ↓", justify="right", min_width=9)
+        table.add_column("MAE ↓", justify="right", min_width=9)
+        table.add_column("RMSE ↓", justify="right", min_width=9)
+
+        task = split_rows[0].get("task", "")
+        if task == "binary":
+            table.add_column("AUROC ↑", justify="right", min_width=9)
+            table.add_column("F1 ↑", justify="right", min_width=9)
+        elif task == "multiclass":
+            table.add_column("Acc ↑", justify="right", min_width=9)
+
+        table.add_column("M_Θ (motion)", justify="right", min_width=12)
+        table.add_column("Time (s)", justify="right", min_width=9)
+
+        # Find best MSE to highlight
+        mse_vals = [float(r["mse"]) for r in split_rows if r["mse"]]
+        best_mse = min(mse_vals) if mse_vals else None
+
+        for row in split_rows:
+            mse_val = row["mse"]
+            model_name = row["model"]
+
+            # Colour the model name
+            if model_name == "SCD":
+                name_text = Text(model_name, style="bold green")
+            elif model_name in ("FrozenSubstrate", "FrozenFeedback", "NoProjection"):
+                name_text = Text(model_name, style="yellow")
+            else:
+                name_text = Text(model_name, style="white")
+
+            # Highlight best MSE in green
+            if mse_val and best_mse is not None and abs(float(mse_val) - best_mse) < 1e-8:
+                mse_text = Text(f"{float(mse_val):.4f}", style="bold green")
+            else:
+                mse_text = Text(mse_val if mse_val else "—")
+
+            motion = row.get("substrate_motion", "")
+            motion_text = Text(f"{float(motion):.5f}" if motion else "—",
+                               style="cyan" if motion and float(motion) > 0.001 else "dim")
+
+            cols = [
+                name_text,
+                mse_text,
+                Text(f"{float(row['mae']):.4f}" if row['mae'] else "—"),
+                Text(f"{float(row['rmse']):.4f}" if row['rmse'] else "—"),
+            ]
+            if task == "binary":
+                cols.append(Text(f"{float(row['auroc']):.4f}" if row['auroc'] else "—"))
+                cols.append(Text(f"{float(row['f1']):.4f}" if row['f1'] else "—"))
+            elif task == "multiclass":
+                cols.append(Text(f"{float(row['accuracy']):.4f}" if row['accuracy'] else "—"))
+            cols.append(motion_text)
+            cols.append(Text(f"{float(row['seconds']):.1f}" if row['seconds'] else "—"))
+
+            table.add_row(*cols)
+
+        console.print(table)
+
+    # Substrate motion legend
+    console.print(
+        "  [cyan]■[/cyan] M_Θ > 0.001 = substrate is actively co-evolving  "
+        "[dim]■[/dim] M_Θ ≈ 0 = frozen/static\n"
+        f"  Device: [bold]{device}[/bold]"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -506,12 +600,8 @@ def main() -> None:
             rows.append(row_for(args, "test", task, name, train_loss, test_metrics, elapsed))
 
     write_rows(args.output, rows)
-    for row in rows:
-        print(
-            f"{row['model']} mse={row['mse']} mae={row['mae']} "
-            f"split={row['split']} acc={row['accuracy']} auroc={row['auroc']} motion={row['substrate_motion']}"
-        )
-    print(f"Wrote {args.output}")
+    _print_rich_summary(rows, args.dataset, device)
+    print(f"\nResults CSV → {args.output}")
 
 
 if __name__ == "__main__":
