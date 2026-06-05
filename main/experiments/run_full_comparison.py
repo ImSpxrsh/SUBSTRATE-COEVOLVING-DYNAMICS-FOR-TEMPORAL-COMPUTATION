@@ -36,7 +36,7 @@ from src.baselines import (
 )
 from src.data.synthetic import DelayedCopyDataset, DelayedSumDataset, IrregularDelayedCopyDataset, RegimeSwitchDataset
 from src.model.scd_model import SCDConfig, SCDModel
-from src.training.trainer import Trainer
+from src.training.trainer import CompatModel, Trainer
 
 # ──────────────────────────────────────────────
 # Dataset configs (full / smoke)
@@ -130,28 +130,6 @@ def make_baselines(input_dim: int, output_dim: int, smoke: bool) -> dict[str, nn
     }
 
 
-class _CompatModel(nn.Module):
-    """Wraps a baseline so Trainer can call model(u, timestamps, y)."""
-    def __init__(self, base: nn.Module) -> None:
-        super().__init__()
-        self.base = base
-    def forward(self, u, timestamps, y=None):
-        try:
-            return self.base(u, timestamps, y)
-        except TypeError:
-            return self.base(u, timestamps)
-    def parameters(self, recurse=True):
-        return self.base.parameters(recurse=recurse)
-    def state_dict(self, *a, **kw):
-        return self.base.state_dict(*a, **kw)
-    def load_state_dict(self, *a, **kw):
-        return self.base.load_state_dict(*a, **kw)
-    def train(self, mode=True):
-        self.base.train(mode); return super().train(mode)
-    def eval(self):
-        self.base.eval(); return super().eval()
-
-
 def train_with_trainer(
     model: nn.Module,
     train_loader: DataLoader,
@@ -162,7 +140,7 @@ def train_with_trainer(
     device: torch.device,
     task: str = "regression",
 ) -> list[dict]:
-    wrap = model if isinstance(model, SCDModel) else _CompatModel(model)
+    wrap = model if isinstance(model, SCDModel) else CompatModel(model)
     trainer = Trainer(
         wrap, lr=lr, grad_clip=1.0, weight_decay=1e-4,
         device=device, task=task, patience=patience,

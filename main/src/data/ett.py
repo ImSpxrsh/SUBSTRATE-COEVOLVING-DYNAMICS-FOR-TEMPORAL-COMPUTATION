@@ -38,7 +38,7 @@ def _load_ett_csv(path: Path) -> Tensor:
     except ImportError as e:
         raise ImportError("pandas is required to load ETT data: pip install pandas") from e
 
-    df = pd.read_csv(path, parse_dates=["date"])
+    df = pd.read_csv(path, parse_dates=["date"], date_format="mixed")
     data = df[_ETT_COLUMNS].values.astype("float32")
     return torch.from_numpy(data)
 

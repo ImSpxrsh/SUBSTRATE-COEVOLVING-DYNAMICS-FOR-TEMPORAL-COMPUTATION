@@ -23,6 +23,41 @@ from src.evaluation.metrics import (
 )
 
 
+class CompatModel(nn.Module):
+    """Wraps a model so Trainer can always call ``forward(u, timestamps, y)``.
+
+    Baselines may only accept 2-3 positional args; this adapter silently
+    drops ``y`` if the underlying model raises ``TypeError``.
+    """
+
+    def __init__(self, base: nn.Module) -> None:
+        super().__init__()
+        self.base = base
+
+    def forward(self, u, timestamps, y=None):
+        try:
+            return self.base(u, timestamps, y)
+        except TypeError:
+            return self.base(u, timestamps)
+
+    def parameters(self, recurse: bool = True):
+        return self.base.parameters(recurse=recurse)
+
+    def state_dict(self, *a, **kw):
+        return self.base.state_dict(*a, **kw)
+
+    def load_state_dict(self, *a, **kw):
+        return self.base.load_state_dict(*a, **kw)
+
+    def train(self, mode: bool = True):
+        self.base.train(mode)
+        return super().train(mode)
+
+    def eval(self):
+        self.base.eval()
+        return super().eval()
+
+
 def _auto_device() -> torch.device:
     if torch.cuda.is_available():
         return torch.device("cuda")

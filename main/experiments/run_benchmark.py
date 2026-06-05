@@ -18,7 +18,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, Dataset, Subset
 
-from src.training.trainer import Trainer
+from src.training.trainer import CompatModel, Trainer
 
 from src.baselines import (
     EvolveGCNBaseline,
@@ -68,32 +68,6 @@ def _forward(model: nn.Module, u: torch.Tensor, timestamps: torch.Tensor, y: tor
     except TypeError:
         return model(u, timestamps)
 
-
-class _CompatModel(nn.Module):
-    """Wraps a baseline so Trainer can call model(u, timestamps, y)."""
-    def __init__(self, base: nn.Module) -> None:
-        super().__init__()
-        self.base = base
-
-    def forward(self, u, timestamps, y=None):
-        return _forward(self.base, u, timestamps, y)
-
-    def parameters(self, recurse=True):
-        return self.base.parameters(recurse=recurse)
-
-    def state_dict(self, *a, **kw):
-        return self.base.state_dict(*a, **kw)
-
-    def load_state_dict(self, *a, **kw):
-        return self.base.load_state_dict(*a, **kw)
-
-    def train(self, mode=True):
-        self.base.train(mode)
-        return super().train(mode)
-
-    def eval(self):
-        self.base.eval()
-        return super().eval()
 
 
 def _limit_dataset(dataset: Dataset, limit: int | None) -> Dataset:
@@ -264,7 +238,7 @@ def train_model(
 
     Returns (final_train_loss, epoch_history).
     """
-    train_model_obj = model if isinstance(model, SCDModel) else _CompatModel(model)
+    train_model_obj = model if isinstance(model, SCDModel) else CompatModel(model)
     trainer = Trainer(
         train_model_obj,
         lr=lr,
