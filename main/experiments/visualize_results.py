@@ -41,7 +41,9 @@ COLOURS = {
     "VanillaRNN":      "#6B7280",   # grey
     "LSTM":            "#9CA3AF",   # light grey
     "Transformer":     "#7C3AED",   # violet
+    "TCN":             "#0F766E",   # green-teal
     "S4D":             "#4F46E5",   # indigo
+    "GatedSSM":        "#16A34A",   # green
     "LTC":             "#0891B2",   # cyan
     "NeuralODE":       "#8B5CF6",   # purple
     "NeuralCDE":       "#10B981",   # teal
@@ -52,7 +54,7 @@ COLOURS = {
 ABLATIONS = {"FrozenSubstrate", "FrozenFeedback", "NoProjection"}
 MODEL_ORDER = [
     "SCD", "SCD-small", "SCD-combined", "SCD-spd",
-    "Transformer", "S4D", "LTC", "LSTM", "VanillaRNN",
+    "Transformer", "TCN", "S4D", "GatedSSM", "LTC", "LSTM", "VanillaRNN",
     "NeuralCDE", "EvolveGCN", "PlasticNetwork", "NeuralODE", "Reservoir",
     "FrozenSubstrate", "FrozenFeedback", "NoProjection",
 ]
@@ -214,6 +216,68 @@ def fig_metrics_grouped(rows: list[dict], dataset: str, out_dir: Path) -> Path:
     fig.tight_layout()
 
     out = out_dir / f"{dataset}_metrics_grouped.png"
+    fig.savefig(out, bbox_inches="tight")
+    plt.close(fig)
+    return out
+
+
+# ── figure 3b : normalized metric heatmap ───────────────────────────────────
+
+def fig_metric_heatmap(rows: list[dict], dataset: str, out_dir: Path) -> Path | None:
+    tr = test_rows(rows)
+    models = ordered_models(tr)
+    candidate_metrics = [
+        "mse", "mae", "rmse", "mape",
+        "accuracy", "balanced_accuracy", "auroc", "auprc", "f1",
+        "substrate_motion", "seconds",
+    ]
+    metrics = [
+        m for m in candidate_metrics
+        if sum(_f(r, m) is not None for r in tr) >= max(2, len(tr) // 3)
+    ]
+    if not models or not metrics:
+        return None
+
+    lower_is_better = {"mse", "mae", "rmse", "mape", "seconds"}
+    matrix = np.full((len(models), len(metrics)), np.nan, dtype=float)
+    raw_labels = [["" for _ in metrics] for _ in models]
+    row_by_model = {r["model"]: r for r in tr}
+    for j, metric in enumerate(metrics):
+        raw_vals = np.array([
+            _f(row_by_model.get(model, {}), metric)
+            if model in row_by_model else np.nan
+            for model in models
+        ], dtype=float)
+        finite = raw_vals[np.isfinite(raw_vals)]
+        if len(finite) == 0:
+            continue
+        lo, hi = float(finite.min()), float(finite.max())
+        denom = max(hi - lo, 1.0e-12)
+        if metric in lower_is_better:
+            scores = (hi - raw_vals) / denom
+        else:
+            scores = (raw_vals - lo) / denom
+        matrix[:, j] = scores
+        for i, val in enumerate(raw_vals):
+            if np.isfinite(val):
+                raw_labels[i][j] = f"{val:.3g}"
+
+    fig, ax = plt.subplots(figsize=(max(7, len(metrics) * 0.9), max(4, len(models) * 0.34)))
+    im = ax.imshow(matrix, cmap="viridis", vmin=0.0, vmax=1.0, aspect="auto")
+    ax.set_xticks(np.arange(len(metrics)))
+    ax.set_xticklabels(metrics, rotation=35, ha="right")
+    ax.set_yticks(np.arange(len(models)))
+    ax.set_yticklabels(models)
+    ax.set_title(f"Normalized model score heatmap — {dataset}", fontsize=11, fontweight="bold")
+    ax.set_xlabel("Metric (brighter is better after direction normalization)")
+    for i in range(len(models)):
+        for j in range(len(metrics)):
+            if raw_labels[i][j]:
+                ax.text(j, i, raw_labels[i][j], ha="center", va="center", fontsize=6.5, color="white")
+    fig.colorbar(im, ax=ax, fraction=0.025, pad=0.02, label="relative score")
+    fig.tight_layout()
+
+    out = out_dir / f"{dataset}_metric_heatmap.png"
     fig.savefig(out, bbox_inches="tight")
     plt.close(fig)
     return out
@@ -409,6 +473,62 @@ def fig_param_efficiency(
     fig.tight_layout()
 
     out = out_dir / f"{dataset}_param_efficiency.png"
+    fig.savefig(out, bbox_inches="tight")
+    plt.close(fig)
+    return out
+
+
+# ── figure 8 : runtime / quality / size tradeoff ─────────────────────────────
+
+def fig_runtime_quality(
+    rows: list[dict],
+    params_path: Path,
+    dataset: str,
+    out_dir: Path,
+) -> Path | None:
+    tr = test_rows(rows)
+    points = []
+    params = {}
+    if params_path.exists():
+        params = json.loads(params_path.read_text())
+    for row in tr:
+        mse_v = _f(row, "mse")
+        sec_v = _f(row, "seconds")
+        if mse_v is None or sec_v is None:
+            continue
+        points.append((row["model"], max(sec_v, 1.0e-6), mse_v, params.get(row["model"])))
+    if len(points) < 2:
+        return None
+
+    fig, ax = plt.subplots(figsize=(6.5, 4.2))
+    for model, seconds, mse_v, n_params in points:
+        size = 80.0 if n_params is None else float(np.clip(np.log10(max(n_params, 10)) * 28.0, 70.0, 180.0))
+        c = COLOURS.get(model, "#94A3B8")
+        is_scd = model == "SCD"
+        ax.scatter(seconds, mse_v, s=size * (1.25 if is_scd else 1.0), color=c,
+                   edgecolors="#1E293B" if is_scd else "white",
+                   linewidths=1.5 if is_scd else 0.8, zorder=5 if is_scd else 3)
+        label = model if n_params is None else f"{model}\n{n_params:,}p"
+        ax.annotate(label, (seconds, mse_v), textcoords="offset points", xytext=(6, 2),
+                    fontsize=7.5, color=c, fontweight="bold" if is_scd else "normal")
+
+    ordered = sorted(points, key=lambda item: item[1])
+    xs, ys = [], []
+    best = float("inf")
+    for _, seconds, mse_v, _ in ordered:
+        best = min(best, mse_v)
+        xs.append(seconds)
+        ys.append(best)
+    ax.step(xs, ys, where="post", color="#334155", linewidth=1.2, linestyle="--",
+            label="best observed frontier")
+    ax.set_xscale("log")
+    ax.set_xlabel("Training + evaluation seconds (log scale)")
+    ax.set_ylabel("Test MSE (↓ lower is better)")
+    ax.set_title(f"Runtime / quality / size tradeoff — {dataset}", fontsize=11, fontweight="bold")
+    ax.legend(fontsize=8, loc="best", framealpha=0.85)
+    fig.tight_layout()
+
+    out = out_dir / f"{dataset}_runtime_quality.png"
     fig.savefig(out, bbox_inches="tight")
     plt.close(fig)
     return out
@@ -673,11 +793,13 @@ def main() -> None:
         ("MSE bar chart",                lambda: fig_mse_bar(rows, dataset, out_dir)),
         ("MSE vs Substrate Motion",      lambda: fig_mse_vs_motion(rows, dataset, out_dir)),
         ("Multi-metric grouped",         lambda: fig_metrics_grouped(rows, dataset, out_dir)),
+        ("Metric score heatmap",         lambda: fig_metric_heatmap(rows, dataset, out_dir)),
         ("Substrate motion bar",         lambda: fig_motion_bar(rows, dataset, out_dir)),
         ("Learning curves",              lambda: fig_learning_curves(history_path, dataset, out_dir)),
         ("Substrate heatmaps",           lambda: fig_substrate_heatmaps(substrates_path, dataset, out_dir)),
         ("Substrate motion over time",   lambda: fig_substrate_motion_over_time(substrates_path, dataset, out_dir)),
         ("Parameter efficiency",         lambda: fig_param_efficiency(rows, params_path, dataset, out_dir)),
+        ("Runtime-quality tradeoff",     lambda: fig_runtime_quality(rows, params_path, dataset, out_dir)),
     ]
     if args.lorenz_pred and "lorenz" in dataset:
         steps.append(("Lorenz prediction curves", lambda: fig_lorenz_prediction(out_dir)))

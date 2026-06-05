@@ -44,27 +44,15 @@ def total_substrate_motion(substrates: Tensor) -> Tensor:
 def spatial_coherence(substrates: Tensor, max_pairs: int = 256) -> Tensor:
     """Compute R_grad from pairwise differences between substrate rows."""
     assert substrates.ndim == 4, f"Expected substrates shape (B,T,n,n), got {substrates.shape}"
-    batch_size, num_steps, num_nodes, n_cols = substrates.shape
+    _, _, num_nodes, n_cols = substrates.shape
     assert num_nodes == n_cols, f"Expected square substrates, got {substrates.shape}"
-    if num_nodes <= 32:
-        # Exact row coherence: sum_{i,j} ||Theta_i - Theta_j||^2 / n(n-1).
-        theta_i = substrates[:, :, :, None, :]  # (B, T, n, 1, n)
-        theta_j = substrates[:, :, None, :, :]  # (B, T, 1, n, n)
-        pair_diff = theta_i - theta_j  # (B, T, n, n, n)
-        offdiag_scale = 1.0 / float(max(num_nodes * (num_nodes - 1), 1))
-        return pair_diff.pow(2).sum(dim=-1).sum(dim=(-1, -2)).mul(offdiag_scale).mean()
-
-    # Sampled unbiased approximation for large n.
-    total_pairs = num_nodes * (num_nodes - 1) // 2
-    num_pairs = min(total_pairs, max_pairs)
-    device = substrates.device
-    pair_ids = torch.randperm(total_pairs, device=device)[:num_pairs]  # (m,)
-    rows, cols = torch.triu_indices(num_nodes, num_nodes, offset=1, device=device)  # (2,total_pairs)
-    i = rows[pair_ids]  # (m,)
-    j = cols[pair_ids]  # (m,)
-    diffs = substrates[:, :, i, :] - substrates[:, :, j, :]  # (B, T, m, n)
-    scale = float(total_pairs) / float(num_pairs)
-    return diffs.pow(2).sum(dim=-1).sum(dim=-1).mul(scale).mean()  # ()
+    # Exact row coherence using
+    # sum_{i,j} ||r_i-r_j||^2 = 2n sum_i ||r_i-mean(r)||^2.
+    # ``max_pairs`` is kept for API compatibility with earlier sampled code.
+    centered = substrates - substrates.mean(dim=-2, keepdim=True)  # (B,T,n,n)
+    offdiag_scale = 1.0 / float(max(num_nodes * (num_nodes - 1), 1))
+    pair_sum = 2.0 * float(num_nodes) * centered.pow(2).sum(dim=(-1, -2))  # (B,T)
+    return pair_sum.mul(offdiag_scale).mean()
 
 
 def locality_prior(substrates: Tensor, geo_distance: Tensor | None) -> Tensor:

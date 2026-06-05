@@ -140,6 +140,27 @@ def test_streaming_eval_motion_is_positive():
     assert out["substrate_motion_scalar"].item() >= 0.0
 
 
+def test_trainer_evaluate_uses_scd_streaming_mode():
+    from src.model.scd_model import SCDModel
+    from src.training.trainer import Trainer
+
+    class TrackingSCD(SCDModel):
+        def __init__(self):
+            super().__init__(_tiny_scd().config)
+            self.return_trajectory_flags = []
+
+        def forward(self, u, timestamps, y=None, return_trajectories=True):
+            self.return_trajectory_flags.append(return_trajectories)
+            return super().forward(u, timestamps, y, return_trajectories=return_trajectories)
+
+    model = TrackingSCD()
+    loader = _tiny_dataset(n=8, T=6, d=4)
+    trainer = Trainer(model, mixed_precision=False)
+    trainer.evaluate(loader)
+    assert model.return_trajectory_flags
+    assert set(model.return_trajectory_flags) == {False}
+
+
 # ── Auto device detection ─────────────────────────────────────────────────────
 
 def test_auto_device_returns_torch_device():

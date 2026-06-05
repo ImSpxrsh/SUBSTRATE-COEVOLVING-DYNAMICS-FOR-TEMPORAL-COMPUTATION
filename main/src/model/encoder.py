@@ -77,9 +77,7 @@ class InitialConditionEncoder(nn.Module):
             factors = self.low_rank_head(summary).reshape(
                 batch_size, self.num_nodes, self.low_rank_r
             )  # (B, n, r)
-            theta_raw = torch.einsum("bir,bjr->bij", factors, factors) / math.sqrt(
-                self.low_rank_r
-            )  # (B, n, n)
+            theta_raw = torch.bmm(factors, factors.transpose(1, 2)) / math.sqrt(self.low_rank_r)  # (B, n, n)
         elif self.substrate_init_mode == "full":
             # Full substrate: a dense differentiable map from summary to R^{n x n}.
             assert self.full_head is not None

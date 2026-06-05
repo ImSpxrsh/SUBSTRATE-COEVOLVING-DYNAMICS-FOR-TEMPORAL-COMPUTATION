@@ -42,7 +42,7 @@ class Readout(nn.Module):
             readout_input = state_summary  # (B, d_x)
         elif self.mode == "state_and_substrate":
             # Substrate summary: mean_{ij} Theta_ij with shape (B, 1).
-            substrate_summary = theta.flatten(-2, -1).mean(dim=-1, keepdim=True)  # (B, 1)
+            substrate_summary = theta.mean(dim=(-1, -2)).unsqueeze(-1)  # (B, 1)
             readout_input = torch.cat([state_summary, substrate_summary], dim=-1)  # (B, d_x+1)
         else:
             raise ValueError(f"Unknown readout mode {self.mode}")
@@ -51,3 +51,24 @@ class Readout(nn.Module):
         prediction = self.mlp(readout_input)  # (B, d_y)
         return prediction
 
+    def forward_sequence(self, states: Tensor, substrates: Tensor) -> Tensor:
+        """Decode a full trajectory in one vectorized MLP call."""
+        assert states.ndim == 4, f"Expected states shape (B,T,n,d_x), got {states.shape}"
+        batch_size, num_steps, num_nodes, state_dim = states.shape
+        assert state_dim == self.state_dim, f"Expected state dim {self.state_dim}, got {state_dim}"
+        assert substrates.shape == (batch_size, num_steps, num_nodes, num_nodes), (
+            f"Expected substrates shape ({batch_size},{num_steps},{num_nodes},{num_nodes}), got {substrates.shape}"
+        )
+
+        state_summary = states.mean(dim=2)  # (B,T,d_x)
+        if self.mode == "state":
+            readout_input = state_summary
+        elif self.mode == "state_and_substrate":
+            substrate_summary = substrates.mean(dim=(-1, -2)).unsqueeze(-1)  # (B,T,1)
+            readout_input = torch.cat([state_summary, substrate_summary], dim=-1)  # (B,T,d_x+1)
+        else:
+            raise ValueError(f"Unknown readout mode {self.mode}")
+
+        flat = readout_input.reshape(batch_size * num_steps, -1)
+        pred = self.mlp(flat).reshape(batch_size, num_steps, self.output_dim)
+        return pred

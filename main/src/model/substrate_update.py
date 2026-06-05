@@ -67,7 +67,7 @@ class SubstrateUpdate(nn.Module):
             # Hebbian features: h_i = tanh(W_h x_i) with shape (B, n, d_h).
             h = torch.tanh(self.W_h(x))  # (B, n, d_h)
             # Hebbian reinforcement: U_ij = <h_i,h_j>/d_h with shape (B, n, n).
-            return torch.einsum("bid,bjd->bij", h, h) / self.hidden_dim
+            return torch.bmm(h, h.transpose(1, 2)) / self.hidden_dim
 
         if self.update_mode == "attention":
             # Query/key maps: Q_i=W_Q x_i and K_j=W_K x_j with shape (B, n, d_h).
@@ -75,16 +75,16 @@ class SubstrateUpdate(nn.Module):
             key = self.W_K(x)  # (B, n, d_h)
             # Attention-style reinforcement without softmax:
             # U_ij = <Q_i,K_j>/sqrt(d_h), preserving signed interactions.
-            return torch.einsum("bid,bjd->bij", query, key) / math.sqrt(self.hidden_dim)
+            return torch.bmm(query, key.transpose(1, 2)) / math.sqrt(self.hidden_dim)
 
         if self.update_mode == "combined":
             # Combined reinforcement is the exact average of Hebbian and
             # attention variants specified for U[x].
             h = torch.tanh(self.W_h(x))  # (B, n, d_h)
-            hebbian = torch.einsum("bid,bjd->bij", h, h) / self.hidden_dim  # (B, n, n)
+            hebbian = torch.bmm(h, h.transpose(1, 2)) / self.hidden_dim  # (B, n, n)
             query = self.W_Q(x)  # (B, n, d_h)
             key = self.W_K(x)  # (B, n, d_h)
-            attention = torch.einsum("bid,bjd->bij", query, key) / math.sqrt(
+            attention = torch.bmm(query, key.transpose(1, 2)) / math.sqrt(
                 self.hidden_dim
             )  # (B, n, n)
             return 0.5 * hebbian + 0.5 * attention  # (B, n, n)
@@ -111,11 +111,12 @@ class SubstrateUpdate(nn.Module):
         # Node embeddings: v_i = MLP_v(x_i) with shape (B, n, r).
         node = self.node_mlp(x)  # (B, n, r)
         # Global substrate summary: mean flatten(Theta) in shape (B, 1).
-        theta_mean = theta.flatten(-2, -1).mean(dim=-1, keepdim=True)  # (B, 1)
+        theta_mean = theta.mean(dim=(-1, -2)).unsqueeze(-1)  # (B, 1)
         # Summary gate: s = MLP_s(mean Theta) with shape (B, r).
         summary = self.substrate_summary(theta_mean)  # (B, r)
         # Factored correction: S_ij = sum_r v_ir s_r v_jr with shape (B, n, n).
-        return torch.einsum("bir,br,bjr->bij", node, summary, node)  # (B, n, n)
+        weighted_node = node * summary.unsqueeze(1)  # (B, n, r)
+        return torch.bmm(weighted_node, node.transpose(1, 2))  # (B, n, n)
 
     def forward(self, x: Tensor, theta: Tensor, u: Tensor | None = None) -> Tensor:
         """Return dTheta before projection."""

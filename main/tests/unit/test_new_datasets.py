@@ -207,6 +207,29 @@ def test_uea_missing_files_raises(tmp_path):
         load_uea_dataset(tmp_path, "NonExistent", split="train")
 
 
+def test_uea_ts_loader(tmp_path):
+    from src.data.uea import load_uea_dataset
+
+    train = tmp_path / "Toy_TRAIN.ts"
+    test = tmp_path / "Toy_TEST.ts"
+    body = (
+        "@problemName Toy\n"
+        "@timestamps false\n"
+        "@univariate false\n"
+        "@classLabel true a b\n"
+        "@data\n"
+        "1,2,3:4,5,6:a\n"
+        "2,3,4:5,6,7:b\n"
+    )
+    train.write_text(body)
+    test.write_text(body)
+    ds = load_uea_dataset(tmp_path, "Toy", split="all")
+    u, ts, y = ds[0]
+    assert u.shape == (3, 2)
+    assert ts.shape == (3,)
+    assert y.shape == (3, 2)
+
+
 def test_japanese_vowels_wrapper(tmp_path):
     from src.data.uea import JapaneseVowelsDataset
 
@@ -221,3 +244,100 @@ def test_japanese_vowels_wrapper(tmp_path):
     u, _, y = ds[0]
     assert u.shape[-1] == 12
     assert y.shape[-1] == 9
+
+
+# ── Generic CSV / NPZ / TSF ──────────────────────────────────────────────────
+
+def test_csv_loader_grouped_forecasting(tmp_path):
+    from src.data.csv_timeseries import load_csv_sequences
+
+    path = tmp_path / "series.csv"
+    with path.open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["series_id", "time", "x1", "x2", "target"])
+        for sid in ["a", "b"]:
+            for t in range(8):
+                writer.writerow([sid, t, float(t), float(t * 2), float(t + 1)])
+
+    ds = load_csv_sequences(
+        path,
+        seq_len=4,
+        input_cols=["x1", "x2"],
+        target_cols=["target"],
+        group_col="series_id",
+        time_col="time",
+        horizon=1,
+        normalize=False,
+    )
+    u, ts, y = ds[0]
+    assert u.shape == (4, 2)
+    assert y.shape == (4, 1)
+    assert ts.tolist() == [0.0, 1.0, 2.0, 3.0]
+    assert y[0, 0].item() == 2.0
+
+
+def test_npz_sequence_loader_regression(tmp_path):
+    from src.data.npz_timeseries import load_npz_sequences
+
+    X = np.random.randn(5, 6, 3).astype("float32")
+    y = np.random.randn(5, 6, 2).astype("float32")
+    ts = np.arange(6).astype("float32")
+    np.savez(tmp_path / "seq.npz", X=X, y=y, timestamps=ts)
+
+    ds = load_npz_sequences(tmp_path / "seq.npz", timestamps_key="timestamps")
+    u, timestamps, target = ds[0]
+    assert u.shape == (6, 3)
+    assert timestamps.shape == (6,)
+    assert target.shape == (6, 2)
+
+
+def test_npz_sequence_loader_class_labels(tmp_path):
+    from src.data.npz_timeseries import load_npz_sequences
+
+    X_train = np.random.randn(4, 5, 2).astype("float32")
+    y_train = np.array([0, 1, 2, 1], dtype=np.int64)
+    X_test = np.random.randn(2, 5, 2).astype("float32")
+    y_test = np.array([2, 0], dtype=np.int64)
+    np.savez(
+        tmp_path / "cls.npz",
+        X_train=X_train,
+        y_train=y_train,
+        X_test=X_test,
+        y_test=y_test,
+    )
+
+    ds = load_npz_sequences(tmp_path / "cls.npz", split="all")
+    _, _, y = ds[0]
+    assert y.shape == (5, 3)
+    assert y.sum(dim=-1).allclose(torch.ones(5))
+
+
+def test_tsf_forecast_dataset(tmp_path):
+    from src.data.tsf import TSFForecastDataset, load_tsf
+
+    path = tmp_path / "toy.tsf"
+    path.write_text(
+        textwrap.dedent(
+            """
+            @attribute series_name string
+            @frequency daily
+            @horizon 2
+            @missing false
+            @equallength true
+            @data
+            item_a:1,2,3,4,5,6,7
+            item_b:2,3,4,5,6,7,8
+            """
+        ).strip()
+        + "\n"
+    )
+    metadata, series = load_tsf(path)
+    assert metadata["horizon"] == "2"
+    assert len(series) == 2
+
+    ds = TSFForecastDataset(path, seq_len=3, horizon=None, normalize=False)
+    u, ts, y = ds[0]
+    assert u.shape == (3, 1)
+    assert y.shape == (3, 1)
+    assert ts.shape == (3,)
+    assert y[0, 0].item() == 3.0

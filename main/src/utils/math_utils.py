@@ -226,29 +226,29 @@ def normalized_laplacian(
     assert n_rows == n_cols, f"Expected square theta, got {theta.shape}"
     assert degree_eps > 0.0, f"Degree floor must be positive, got {degree_eps}"
 
-    # Symmetric adjacency: A = (Theta + Theta^T) / 2 with shape (..., n, n).
-    adjacency = sym(theta)  # (..., n, n)
-
-    # Degree vector: D_ii = sum_j |A_ij| with shape (..., n).
-    degree = adjacency.abs().sum(dim=-1)  # (..., n)
-
-    # Degree floor prevents division by zero for isolated nodes.
-    degree_safe = degree.clamp(min=degree_eps)  # (..., n)
-
-    # Inverse square root degree: D^{-1/2}_ii with shape (..., n).
-    degree_inv_sqrt = degree_safe.pow(-0.5)  # (..., n)
-
-    # Pairwise normalization factor:
-    # D^{-1/2}_ii D^{-1/2}_jj with shape (..., n, n).
-    degree_outer = degree_inv_sqrt.unsqueeze(-1) * degree_inv_sqrt.unsqueeze(-2)
-
-    # Normalized adjacency: D^{-1/2} A D^{-1/2} with shape (..., n, n).
-    adjacency_normalized = degree_outer * adjacency  # (..., n, n)
+    adjacency_normalized = normalized_adjacency(theta, degree_eps=degree_eps)  # (..., n, n)
 
     # Normalized graph Laplacian: L = I - D^{-1/2} A D^{-1/2}.
     eye = _square_eye_like(theta)  # (n, n)
     laplacian = eye - adjacency_normalized  # (..., n, n)
     return laplacian
+
+
+def normalized_adjacency(
+    theta: Tensor,
+    degree_eps: float = DEFAULT_DEGREE_EPS,
+) -> Tensor:
+    """Compute D^{-1/2} A D^{-1/2} for the symmetrized substrate."""
+    assert theta.ndim >= 2, f"Expected theta with at least 2 dims, got {theta.shape}"
+    n_rows = theta.shape[-2]
+    n_cols = theta.shape[-1]
+    assert n_rows == n_cols, f"Expected square theta, got {theta.shape}"
+    assert degree_eps > 0.0, f"Degree floor must be positive, got {degree_eps}"
+
+    adjacency = sym(theta)  # (..., n, n)
+    degree = adjacency.abs().sum(dim=-1).clamp(min=degree_eps)  # (..., n)
+    degree_inv_sqrt = degree.rsqrt()  # (..., n)
+    return adjacency * degree_inv_sqrt.unsqueeze(-1) * degree_inv_sqrt.unsqueeze(-2)
 
 
 def frobenius_norm(tensor: Tensor, squared: bool = False) -> Tensor:

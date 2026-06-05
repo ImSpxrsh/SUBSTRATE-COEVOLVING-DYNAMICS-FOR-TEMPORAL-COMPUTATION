@@ -9,6 +9,7 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from .losses import prediction_loss, total_loss
+from src.model.scd_model import SCDModel
 from src.evaluation.metrics import (
     balanced_binary_accuracy,
     binary_accuracy,
@@ -89,6 +90,14 @@ def check_gradient_health(model: nn.Module) -> bool:
     for issue in issues:
         warnings.warn(issue)
     return len(issues) == 0
+
+
+def _streaming_eval_forward(model: nn.Module, u, timestamps, y=None):
+    """Use SCD streaming eval when available; otherwise use the normal call."""
+    target = getattr(model, "base", model)
+    if isinstance(target, SCDModel):
+        return target(u, timestamps, y, return_trajectories=False)
+    return model(u, timestamps, y)
 
 
 class Trainer:
@@ -178,8 +187,9 @@ class Trainer:
 
         for batch in loader:
             u, timestamps, y = self._move_batch(batch)
+            batch_size = u.shape[0]
             with ctx:
-                output = self.model(u, timestamps, y)
+                output = _streaming_eval_forward(self.model, u, timestamps, y)
             predictions = output["predictions"]
             # substrate_motion is returned directly by the model during eval
             # (it does not buffer the full trajectory to save memory).
@@ -206,10 +216,10 @@ class Trainer:
                 metrics["accuracy"] = multiclass_accuracy(predictions, y)
             for name, value in metrics.items():
                 if torch.isfinite(value):
-                    accum[name] = accum.get(name, 0.0) + float(value.detach())
-                    metric_counts[name] = metric_counts.get(name, 0) + 1
-            total_motion += motion_val
-            count += 1
+                    accum[name] = accum.get(name, 0.0) + float(value.detach()) * batch_size
+                    metric_counts[name] = metric_counts.get(name, 0) + batch_size
+            total_motion += motion_val * batch_size
+            count += batch_size
         denom = max(count, 1)
         result = {name: value / max(metric_counts.get(name, 1), 1) for name, value in accum.items()}
         result["substrate_motion"] = total_motion / denom

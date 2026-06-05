@@ -22,6 +22,7 @@ The returned datasets emit (u, timestamps, y) triples where:
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import torch
@@ -70,6 +71,62 @@ def _load_npz(path: Path) -> tuple[Tensor, Tensor, Tensor, Tensor]:
     X_test = torch.from_numpy(data["X_test"].astype(np.float32))
     y_test = torch.from_numpy(data["y_test"].astype(np.int64))
     return X_train, y_train, X_test, y_test
+
+
+def _load_ts(path: Path, class_to_idx: dict[str, int] | None = None) -> tuple[Tensor, Tensor, dict[str, int]]:
+    """Parse a UCR/UEA .ts classification file into (X, y, class_map)."""
+    data_lines: list[str] = []
+    in_data = False
+    with path.open() as handle:
+        for raw_line in handle:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.lower() == "@data":
+                in_data = True
+                continue
+            if in_data:
+                data_lines.append(line)
+
+    if not data_lines:
+        raise ValueError(f"No @data rows found in {path}")
+
+    samples: list[list[list[float]]] = []
+    labels: list[str] = []
+    for line in data_lines:
+        parts = line.split(":")
+        if len(parts) < 2:
+            raise ValueError(f"Malformed .ts row in {path}: {line[:80]}")
+        dims_raw = parts[:-1]
+        labels.append(parts[-1].strip())
+        dims = [_parse_ts_dimension(dim) for dim in dims_raw]
+        samples.append(dims)
+
+    if class_to_idx is None:
+        class_to_idx = {label: idx for idx, label in enumerate(sorted(set(labels)))}
+    else:
+        for label in labels:
+            if label not in class_to_idx:
+                class_to_idx[label] = len(class_to_idx)
+    y = torch.tensor([class_to_idx[label] for label in labels], dtype=torch.long)
+
+    max_len = max(max(len(dim) for dim in sample) for sample in samples)
+    n_dims = max(len(sample) for sample in samples)
+    X = torch.full((len(samples), max_len, n_dims), float("nan"), dtype=torch.float32)
+    for i, sample in enumerate(samples):
+        for d, values in enumerate(sample):
+            if values:
+                X[i, : len(values), d] = torch.tensor(values, dtype=torch.float32)
+    return X, y, class_to_idx
+
+
+def _parse_ts_dimension(text: str) -> list[float]:
+    text = text.strip()
+    if not text:
+        return []
+    if "(" in text:
+        return [float(match) for match in re.findall(r"\([^,]+,\s*([^)]+)\)", text)]
+    return [float(part) for part in text.split(",") if part.strip() not in {"", "?"}]
 
 
 class _UEASplit(Dataset):
@@ -123,6 +180,8 @@ def load_uea_dataset(
     npz_path = root / f"{name}.npz"
     train_arff = root / f"{name}_TRAIN.arff"
     test_arff = root / f"{name}_TEST.arff"
+    train_ts = root / f"{name}_TRAIN.ts"
+    test_ts = root / f"{name}_TEST.ts"
 
     if npz_path.exists():
         X_train, y_train, X_test, y_test = _load_npz(npz_path)
@@ -131,11 +190,16 @@ def load_uea_dataset(
         X_train, y_train = _load_arff(train_arff)
         X_test, y_test = _load_arff(test_arff)
         num_classes = int(max(y_train.max(), y_test.max()).item()) + 1
+    elif train_ts.exists() and test_ts.exists():
+        X_train, y_train, class_to_idx = _load_ts(train_ts)
+        X_test, y_test, class_to_idx = _load_ts(test_ts, class_to_idx=class_to_idx)
+        num_classes = len(class_to_idx)
     else:
         raise FileNotFoundError(
             f"Dataset '{name}' not found in {root}.\n"
             "Download from https://www.timeseriesclassification.com/dataset.php "
-            f"and place {name}_TRAIN.arff / {name}_TEST.arff (or {name}.npz) under {root}."
+            f"and place {name}_TRAIN.ts/.arff + {name}_TEST.ts/.arff "
+            f"(or {name}.npz) under {root}."
         )
 
     if split == "train":

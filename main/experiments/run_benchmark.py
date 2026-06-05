@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 import time
+from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +24,7 @@ from src.training.trainer import CompatModel, Trainer
 from src.baselines import (
     CausalTransformerBaseline,
     EvolveGCNBaseline,
+    GatedSSMBaseline,
     LSTMBaseline,
     LTCBaseline,
     NeuralCDEBaseline,
@@ -30,6 +32,7 @@ from src.baselines import (
     PlasticNetworkBaseline,
     ReservoirBaseline,
     S4DBaseline,
+    TemporalConvNetBaseline,
     VanillaRNNBaseline,
 )
 from src.data import (
@@ -41,6 +44,9 @@ from src.data import (
     PEMSBAYDataset,
     PathfinderDataset,
     PhysioNet2012Dataset,
+    TSFForecastDataset,
+    load_csv_sequences,
+    load_npz_sequences,
     load_uea_dataset,
 )
 from src.data.synthetic import (
@@ -65,9 +71,21 @@ from src.evaluation.metrics import (
 from src.model.scd_model import SCDConfig, SCDModel
 from src.training.losses import prediction_loss, total_loss
 from src.utils.math_utils import substrate_motion
+from src.utils.checkpointing import save_checkpoint
 
 
-def _forward(model: nn.Module, u: torch.Tensor, timestamps: torch.Tensor, y: torch.Tensor | None = None) -> dict:
+def _forward(
+    model: nn.Module,
+    u: torch.Tensor,
+    timestamps: torch.Tensor,
+    y: torch.Tensor | None = None,
+    return_trajectories: bool | None = None,
+) -> dict:
+    if return_trajectories is not None:
+        try:
+            return model(u, timestamps, y, return_trajectories=return_trajectories)
+        except TypeError:
+            pass
     try:
         return model(u, timestamps, y)
     except TypeError:
@@ -79,6 +97,25 @@ def _limit_dataset(dataset: Dataset, limit: int | None) -> Dataset:
     if limit is None or limit >= len(dataset):
         return dataset
     return Subset(dataset, list(range(limit)))
+
+
+def _parse_columns(value: str | None, flag: str) -> list[str]:
+    if value is None:
+        raise ValueError(f"{flag} is required for this dataset")
+    cols = [part.strip() for part in value.split(",") if part.strip()]
+    if not cols:
+        raise ValueError(f"{flag} must contain at least one column")
+    return cols
+
+
+def _infer_task_from_dataset(dataset: Dataset) -> str:
+    _, _, y = dataset[0]
+    if y.shape[-1] > 1:
+        is_binary_matrix = bool(((y == 0.0) | (y == 1.0)).all())
+        row_sums_one = bool(torch.allclose(y.sum(dim=-1), torch.ones_like(y[..., 0])))
+        if is_binary_matrix and row_sums_one:
+            return "multiclass"
+    return "regression"
 
 
 def build_dataset(args: argparse.Namespace) -> tuple[Dataset, str]:
@@ -138,6 +175,46 @@ def build_dataset(args: argparse.Namespace) -> tuple[Dataset, str]:
         )
         return dataset, "regression"
 
+    if args.dataset == "csv":
+        assert args.data is not None, "--data is required for csv"
+        dataset = load_csv_sequences(
+            args.data,
+            seq_len=12 if args.smoke else args.seq_len,
+            input_cols=_parse_columns(args.input_cols, "--input-cols"),
+            target_cols=_parse_columns(args.target_cols, "--target-cols"),
+            stride=args.stride,
+            horizon=0 if args.forecast_horizon is None else args.forecast_horizon,
+            time_col=args.time_col,
+            group_col=args.group_col,
+            normalize=not args.no_normalize,
+        )
+        return _limit_dataset(dataset, 64 if args.smoke else args.limit), "regression"
+
+    if args.dataset == "npz":
+        assert args.data is not None, "--data is required for npz"
+        dataset = load_npz_sequences(
+            args.data,
+            split=args.npz_split,
+            input_key=args.npz_input_key,
+            target_key=args.npz_target_key,
+            timestamps_key=args.npz_timestamps_key,
+            normalize=not args.no_normalize,
+        )
+        dataset = _limit_dataset(dataset, 64 if args.smoke else args.limit)
+        return dataset, _infer_task_from_dataset(dataset)
+
+    if args.dataset == "tsf":
+        assert args.data is not None, "--data is required for tsf"
+        dataset = TSFForecastDataset(
+            args.data,
+            seq_len=12 if args.smoke else args.seq_len,
+            horizon=args.forecast_horizon,
+            stride=args.stride,
+            normalize=not args.no_normalize,
+            max_series=8 if args.smoke else args.max_series,
+        )
+        return _limit_dataset(dataset, 64 if args.smoke else args.limit), "regression"
+
     if args.dataset in ("ett-h1", "ett-h2", "ett-m1", "ett-m2"):
         assert args.data is not None, "--data is required for ETT datasets"
         dataset = ETTDataset(
@@ -185,17 +262,30 @@ def split_indices(n: int, seed: int, split_path: Path | None) -> dict[str, list[
     return splits
 
 
-def split_loaders(dataset: Dataset, batch_size: int, seed: int, split_path: Path | None) -> tuple[DataLoader, DataLoader, DataLoader]:
+def split_loaders(
+    dataset: Dataset,
+    batch_size: int,
+    seed: int,
+    split_path: Path | None,
+    num_workers: int = 0,
+) -> tuple[DataLoader, DataLoader, DataLoader]:
     splits = split_indices(len(dataset), seed, split_path)
     train_set = Subset(dataset, splits["train"])
     val_set = Subset(dataset, splits["val"])
     test_set = Subset(dataset, splits["test"])
     # pin_memory only helps CUDA; skip for CPU/MPS to avoid overhead.
     pin = torch.cuda.is_available()
+    loader_kwargs = {
+        "pin_memory": pin,
+        "num_workers": num_workers,
+        "persistent_workers": num_workers > 0,
+    }
+    if num_workers > 0:
+        loader_kwargs["prefetch_factor"] = 2
     return (
-        DataLoader(train_set, batch_size=batch_size, shuffle=True, pin_memory=pin),
-        DataLoader(val_set, batch_size=batch_size, shuffle=False, pin_memory=pin),
-        DataLoader(test_set, batch_size=batch_size, shuffle=False, pin_memory=pin),
+        DataLoader(train_set, batch_size=batch_size, shuffle=True, **loader_kwargs),
+        DataLoader(val_set, batch_size=batch_size, shuffle=False, **loader_kwargs),
+        DataLoader(test_set, batch_size=batch_size, shuffle=False, **loader_kwargs),
     )
 
 
@@ -212,7 +302,13 @@ def build_scd(input_dim: int, output_dim: int, args: argparse.Namespace) -> SCDM
         state_dim=args.state_dim,
         hidden_dim=args.hidden_dim,
         window_size=min(args.window_size, args.seq_len),
+        projection_mode=args.projection_mode,
+        substrate_init_mode=args.substrate_init_mode,
         low_rank_r=min(args.low_rank_r, args.num_nodes),
+        readout_mode=args.readout_mode,
+        use_continuous_time=args.continuous_time,
+        use_gradient_checkpointing=not args.no_gradient_checkpointing,
+        update_mode=args.update_mode,
         factored_rank=args.factored_rank,
     )
     return SCDModel(config)
@@ -226,7 +322,9 @@ def build_baselines(input_dim: int, output_dim: int, args: argparse.Namespace) -
         "LSTM":        LSTMBaseline(input_dim, output_dim, hidden_dim=h),
         "Transformer": CausalTransformerBaseline(input_dim, output_dim, hidden_dim=max(h, 32),
                            num_heads=n_heads, num_layers=2),
+        "TCN":         TemporalConvNetBaseline(input_dim, output_dim, hidden_dim=h, num_layers=5),
         "S4D":         S4DBaseline(input_dim, output_dim, hidden_dim=h, num_layers=4),
+        "GatedSSM":    GatedSSMBaseline(input_dim, output_dim, hidden_dim=h, num_layers=2),
         "LTC":         LTCBaseline(input_dim, output_dim, hidden_dim=h),
         "NeuralODE":   NeuralODEBaseline(input_dim, output_dim, hidden_dim=h),
         "NeuralCDE":   NeuralCDEBaseline(input_dim, output_dim, hidden_dim=h),
@@ -297,11 +395,12 @@ def evaluate_model(model: nn.Module, loader: DataLoader, task: str, device: torc
         u = u.to(device)
         timestamps = timestamps.to(device)
         y = y.to(device)
+        batch_size = u.shape[0]
         # Use streaming eval for SCD to avoid buffering the full (B,T,n,n) substrate.
         if is_scd:
             output = model(u, timestamps, return_trajectories=False)
         else:
-            output = _forward(model, u, timestamps, y)
+            output = _forward(model, u, timestamps, y, return_trajectories=False)
         predictions = output["predictions"]
         metrics = {
             "mse": mse(predictions, y),
@@ -325,11 +424,12 @@ def evaluate_model(model: nn.Module, loader: DataLoader, task: str, device: torc
         for name, value in metrics.items():
             v = value if isinstance(value, torch.Tensor) else torch.tensor(value)
             if torch.isfinite(v):
-                accum[name] = accum.get(name, 0.0) + float(v.detach())
-                counts[name] = counts.get(name, 0) + 1
+                accum[name] = accum.get(name, 0.0) + float(v.detach()) * batch_size
+                counts[name] = counts.get(name, 0) + batch_size
     return {name: value / max(counts[name], 1) for name, value in accum.items()}
 
 
+@lru_cache(maxsize=1)
 def git_commit() -> str:
     try:
         result = subprocess.run(
@@ -411,6 +511,32 @@ def write_rows(path: Path, rows: list[dict]) -> None:
         writer.writerows(rows)
 
 
+def save_model_artifact(
+    model: nn.Module,
+    args: argparse.Namespace,
+    model_name: str,
+    task: str,
+    metrics: dict[str, float],
+    history: list[dict],
+) -> Path:
+    ckpt_dir = args.output.parent / f"{args.output.stem}_checkpoints"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = "".join(ch.lower() if ch.isalnum() else "_" for ch in model_name).strip("_")
+    path = ckpt_dir / f"{safe_name}_seed{args.seed}.pt"
+    save_checkpoint(
+        path,
+        {
+            "model": model_name,
+            "task": task,
+            "state_dict": model.state_dict(),
+            "metrics": metrics,
+            "history": history,
+            "config": vars(args),
+        },
+    )
+    return path
+
+
 @torch.no_grad()
 def _save_substrate_snapshots(
     model: SCDModel,
@@ -422,8 +548,8 @@ def _save_substrate_snapshots(
     model.eval()
     try:
         u, timestamps, y = next(iter(loader))
-        u = u.to(device)
-        timestamps = timestamps.to(device)
+        u = u[:1].to(device)
+        timestamps = timestamps[:1].to(device)
         out = model(u, timestamps, return_trajectories=True)
         if "substrates" not in out:
             return
@@ -537,6 +663,7 @@ def main() -> None:
         choices=[
             "synthetic", "physionet2012", "metr-la", "pems-bay", "pathfinder",
             "lorenz", "lorenz-multistep",
+            "csv", "npz", "tsf",
             "ett-h1", "ett-h2", "ett-m1", "ett-m2",
             "japanese-vowels", "uea",
         ],
@@ -545,6 +672,17 @@ def main() -> None:
     parser.add_argument("--synthetic-task", choices=["delayed_copy", "delayed_sum", "regime_switch", "irregular_delayed_copy"], default="delayed_copy")
     parser.add_argument("--root", default=None)
     parser.add_argument("--data", default=None)
+    parser.add_argument("--input-cols", default=None, help="Comma-separated input columns for --dataset csv")
+    parser.add_argument("--target-cols", default=None, help="Comma-separated target columns for --dataset csv")
+    parser.add_argument("--time-col", default=None, help="Optional timestamp column for --dataset csv")
+    parser.add_argument("--group-col", default=None, help="Optional series/group id column for --dataset csv")
+    parser.add_argument("--forecast-horizon", type=int, default=None, help="Forecast shift for csv/tsf datasets")
+    parser.add_argument("--npz-split", choices=["train", "test", "all"], default="all")
+    parser.add_argument("--npz-input-key", default=None)
+    parser.add_argument("--npz-target-key", default=None)
+    parser.add_argument("--npz-timestamps-key", default=None)
+    parser.add_argument("--max-series", type=int, default=None, help="Limit number of series loaded from TSF")
+    parser.add_argument("--no-normalize", action="store_true", help="Disable generic csv/npz/tsf normalization")
     parser.add_argument("--manifest", default=None)
     parser.add_argument("--split", default="a")
     parser.add_argument("--num-classes", type=int, default=2)
@@ -565,10 +703,19 @@ def main() -> None:
     parser.add_argument("--window-size", type=int, default=5)
     parser.add_argument("--low-rank-r", type=int, default=4)
     parser.add_argument("--factored-rank", type=int, default=8)
+    parser.add_argument("--projection-mode", choices=["symmetric", "spd", "normalized", "sparse_topk", "none"], default="symmetric")
+    parser.add_argument("--update-mode", choices=["attention", "hebbian", "combined"], default="attention")
+    parser.add_argument("--readout-mode", choices=["state", "state_and_substrate"], default="state_and_substrate")
+    parser.add_argument("--substrate-init-mode", choices=["low_rank", "full"], default="low_rank")
+    parser.add_argument("--continuous-time", action="store_true", help="Use torchdiffeq continuous-time SCD if installed")
+    parser.add_argument("--no-gradient-checkpointing", action="store_true")
     parser.add_argument("--seed", type=int, default=23)
     parser.add_argument("--device", default=None, help="Device override; auto-detects MPS/CUDA/CPU if unset")
+    parser.add_argument("--num-workers", type=int, default=0, help="DataLoader worker processes")
+    parser.add_argument("--deterministic", action="store_true", help="Prefer deterministic torch kernels")
     parser.add_argument("--models", default="scd,ablations,baselines")
     parser.add_argument("--output", type=Path, default=Path("outputs/results.csv"))
+    parser.add_argument("--save-models", action="store_true", help="Save trained model checkpoints beside the CSV")
     parser.add_argument("--split-file", type=Path, default=None)
     parser.add_argument("--patience", type=int, default=15, help="Early stopping patience")
     parser.add_argument("--smoke", action="store_true")
@@ -592,6 +739,12 @@ def main() -> None:
             args.batch_size = 4
 
     torch.manual_seed(args.seed)
+    if args.deterministic:
+        torch.use_deterministic_algorithms(True, warn_only=True)
+    try:
+        torch.set_float32_matmul_precision("high")
+    except Exception:
+        pass
 
     # Auto-detect device: prefer MPS on Apple Silicon, then CUDA, then CPU.
     if args.device is not None:
@@ -607,11 +760,16 @@ def main() -> None:
     split_path = args.split_file
     if split_path is None:
         split_path = Path("outputs/splits") / f"{args.dataset}_{args.synthetic_task}_seed{args.seed}.json"
-    train_loader, val_loader, test_loader = split_loaders(dataset, args.batch_size, args.seed, split_path)
+    train_loader, val_loader, test_loader = split_loaders(
+        dataset, args.batch_size, args.seed, split_path, num_workers=args.num_workers
+    )
     input_dim, output_dim = infer_shapes(dataset)
     selected = {part.strip().lower() for part in args.models.split(",") if part.strip()}
+    if "all" in selected:
+        selected.update({"scd", "ablations", "baselines"})
     rows: list[dict] = []
     all_history: dict[str, list[dict]] = {}
+    saved_models: list[Path] = []
 
     trained_scd: SCDModel | None = None
     if "scd" in selected or "ablations" in selected:
@@ -629,6 +787,8 @@ def main() -> None:
         elapsed = time.perf_counter() - start
         rows.append(row_for(args, "val", task, "SCD", train_loss, metrics, elapsed))
         rows.append(row_for(args, "test", task, "SCD", train_loss, test_metrics, elapsed))
+        if args.save_models:
+            saved_models.append(save_model_artifact(trained_scd, args, "SCD", task, test_metrics, history))
 
     if "ablations" in selected:
         assert trained_scd is not None
@@ -644,8 +804,21 @@ def main() -> None:
             rows.append(row_for(args, "val", task, name, None, metrics, elapsed))
             rows.append(row_for(args, "test", task, name, None, test_metrics, elapsed))
 
-    if "baselines" in selected:
-        for name, model in build_baselines(input_dim, output_dim, args).items():
+    baseline_catalog = build_baselines(input_dim, output_dim, args)
+    valid_selectors = {"all", "scd", "ablations", "baselines"} | {
+        name.lower() for name in baseline_catalog
+    }
+    unknown_models = selected - valid_selectors
+    if unknown_models:
+        raise ValueError(f"Unknown --models entries: {sorted(unknown_models)}")
+
+    selected_baselines = {
+        name: model
+        for name, model in baseline_catalog.items()
+        if "baselines" in selected or name.lower() in selected
+    }
+    if selected_baselines:
+        for name, model in selected_baselines.items():
             start = time.perf_counter()
             train_loss, history = train_model(
                 model, train_loader, task, args.epochs,
@@ -659,6 +832,8 @@ def main() -> None:
             elapsed = time.perf_counter() - start
             rows.append(row_for(args, "val", task, name, train_loss, metrics, elapsed))
             rows.append(row_for(args, "test", task, name, train_loss, test_metrics, elapsed))
+            if args.save_models:
+                saved_models.append(save_model_artifact(model, args, name, task, test_metrics, history))
 
     # Save full config alongside results for reproducibility.
     config_path = args.output.with_suffix(".config.json")
@@ -677,9 +852,11 @@ def main() -> None:
         _save_substrate_snapshots(trained_scd, test_loader, device, args.output)
 
     # Save parameter counts for efficiency plot.
-    if trained_scd is not None:
-        param_counts: dict[str, int] = {"SCD": sum(p.numel() for p in trained_scd.parameters())}
-        for name, model in build_baselines(input_dim, output_dim, args).items():
+    if trained_scd is not None or selected_baselines:
+        param_counts: dict[str, int] = {}
+        if trained_scd is not None:
+            param_counts["SCD"] = sum(p.numel() for p in trained_scd.parameters())
+        for name, model in baseline_catalog.items():
             param_counts[name] = sum(p.numel() for p in model.parameters())
         params_path = args.output.with_suffix(".params.json")
         params_path.write_text(json.dumps(param_counts, indent=2))
@@ -687,6 +864,10 @@ def main() -> None:
     _print_rich_summary(rows, args.dataset, device)
     print(f"\nWrote {args.output}")
     print(f"Training history → {history_path}")
+    if saved_models:
+        print("Saved checkpoints:")
+        for path in saved_models:
+            print(f"  {path}")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from src.utils.math_utils import log_param, normalized_laplacian
+from src.utils.math_utils import log_param, normalized_adjacency
 
 
 class StateFlow(nn.Module):
@@ -74,14 +74,14 @@ class StateFlow(nn.Module):
         # Delta x_i_nonlocal = (1/tau) * (1/n) * sum_j K_ij tanh(x_j).
         sigma_x = torch.tanh(x)  # (B, n, d_x)
         tau = self.log_interaction_temperature.exp()  # ()
-        delta_nonlocal = torch.einsum("bij,bjd->bid", kernel, sigma_x)  # (B, n, d_x)
+        delta_nonlocal = torch.bmm(kernel, sigma_x)  # (B, n, d_x)
         delta_nonlocal = delta_nonlocal / (tau * float(num_nodes))  # (B, n, d_x)
 
-        # Diffusion graph operator: L = I - D^{-1/2} A D^{-1/2}.
-        laplacian = normalized_laplacian(theta)  # (B, n, n)
+        # Diffusion graph operator: -Lx = (D^{-1/2} A D^{-1/2})x - x.
+        adjacency_normalized = normalized_adjacency(theta)  # (B, n, n)
         diffusion_weight = self.log_diffusion_weight.exp()  # ()
-        # PDE sign: diffusion follows dx/dt = -L x.
-        delta_diffusion = -torch.einsum("bij,bjd->bid", laplacian, x) * diffusion_weight  # (B, n, d_x)
+        neighbor_average = torch.bmm(adjacency_normalized, x)  # (B, n, d_x)
+        delta_diffusion = (neighbor_average - x) * diffusion_weight  # (B, n, d_x)
 
         # Full vector field: dx/dt = local + nonlocal + diffusion.
         # Stable time-unit scaling: the mathematical vector field is the exact

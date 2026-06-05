@@ -6,7 +6,7 @@ a LaTeX table ready to drop into the paper.
 Usage (quick smoke test):
     python experiments/run_full_comparison.py --smoke
 
-Usage (paper-quality, ~15–30 min on CPU):
+Usage (paper-quality, expanded model zoo):
     python experiments/run_full_comparison.py --epochs 150 --seeds 3
 """
 
@@ -29,6 +29,7 @@ from torch.utils.data import DataLoader, random_split
 from src.baselines import (
     CausalTransformerBaseline,
     EvolveGCNBaseline,
+    GatedSSMBaseline,
     LSTMBaseline,
     LTCBaseline,
     NeuralCDEBaseline,
@@ -36,6 +37,7 @@ from src.baselines import (
     PlasticNetworkBaseline,
     ReservoirBaseline,
     S4DBaseline,
+    TemporalConvNetBaseline,
     VanillaRNNBaseline,
 )
 from src.data.synthetic import DelayedCopyDataset, DelayedSumDataset, IrregularDelayedCopyDataset, RegimeSwitchDataset
@@ -136,8 +138,12 @@ def make_baselines(input_dim: int, output_dim: int, smoke: bool) -> dict[str, nn
         "LSTM":          LSTMBaseline(input_dim, output_dim, hidden_dim=h),
         "Transformer":   CausalTransformerBaseline(input_dim, output_dim, hidden_dim=h,
                              num_heads=4 if h >= 64 else 2, num_layers=2),
+        "TCN":           TemporalConvNetBaseline(input_dim, output_dim, hidden_dim=h,
+                             num_layers=5),
         "S4D":           S4DBaseline(input_dim, output_dim, hidden_dim=h, num_layers=4,
                              d_state=32 if smoke else 64),
+        "GatedSSM":      GatedSSMBaseline(input_dim, output_dim, hidden_dim=h,
+                             num_layers=2),
         "LTC":           LTCBaseline(input_dim, output_dim, hidden_dim=h),
         "NeuralODE":     NeuralODEBaseline(input_dim, output_dim, hidden_dim=h),
         "NeuralCDE":     NeuralCDEBaseline(input_dim, output_dim, hidden_dim=h),
@@ -176,6 +182,7 @@ def eval_model(model: nn.Module, loader: DataLoader, device: torch.device) -> di
     is_scd = isinstance(model, SCDModel)
     for u, timestamps, y in loader:
         u, timestamps, y = u.to(device), timestamps.to(device), y.to(device)
+        batch_size = u.shape[0]
         if is_scd:
             out = model(u, timestamps, return_trajectories=False)
             motion = float(out.get("substrate_motion_scalar", torch.tensor(0.0)).detach())
@@ -186,10 +193,10 @@ def eval_model(model: nn.Module, loader: DataLoader, device: torch.device) -> di
                 out = model(u, timestamps)
             motion = 0.0
         pred = out["predictions"]
-        total_mse += float((pred - y).pow(2).mean())
-        total_mae += float((pred - y).abs().mean())
-        total_motion += motion
-        count += 1
+        total_mse += float((pred - y).pow(2).mean()) * batch_size
+        total_mae += float((pred - y).abs().mean()) * batch_size
+        total_motion += motion * batch_size
+        count += batch_size
     d = max(count, 1)
     return {"mse": total_mse / d, "mae": total_mae / d, "substrate_motion": total_motion / d}
 
@@ -350,7 +357,7 @@ def make_latex_table(
 ) -> str:
     models_order = [
         "SCD", "SCD-small", "SCD-combined", "SCD-spd",
-        "VanillaRNN", "LSTM", "Transformer", "S4D", "LTC",
+        "VanillaRNN", "LSTM", "Transformer", "TCN", "S4D", "GatedSSM", "LTC",
         "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN",
     ]
     baselines_order = [m for m in models_order if not m.startswith("SCD")]
@@ -362,7 +369,9 @@ def make_latex_table(
         "VanillaRNN":     "GRU",
         "LSTM":           "LSTM",
         "Transformer":    "Transformer",
+        "TCN":            "TCN",
         "S4D":            "S4D",
+        "GatedSSM":       "Gated SSM",
         "LTC":            "LTC",
         "NeuralODE":      "Neural ODE",
         "NeuralCDE":      "Neural CDE",
@@ -509,7 +518,7 @@ def main() -> None:
     agg = aggregate(all_rows)
     baselines_list = [
         "SCD-small", "SCD-combined", "SCD-spd",
-        "VanillaRNN", "LSTM", "Transformer", "S4D", "LTC",
+        "VanillaRNN", "LSTM", "Transformer", "TCN", "S4D", "GatedSSM", "LTC",
         "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN",
     ]
 
@@ -523,7 +532,7 @@ def main() -> None:
     print(header)
     models_order = [
         "SCD", "SCD-small", "SCD-combined", "SCD-spd",
-        "VanillaRNN", "LSTM", "Transformer", "S4D", "LTC",
+        "VanillaRNN", "LSTM", "Transformer", "TCN", "S4D", "GatedSSM", "LTC",
         "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN",
     ]
     for model in models_order:

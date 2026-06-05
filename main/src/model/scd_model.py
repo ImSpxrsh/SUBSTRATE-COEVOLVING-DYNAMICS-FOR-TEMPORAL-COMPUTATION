@@ -137,49 +137,55 @@ class SCDModel(nn.Module):
 
             return continuous_forward(self, u, timestamps, y)
 
-        # Use gradient checkpointing when sequence is long enough to matter.
-        use_ckpt = self.config.use_gradient_checkpointing and num_steps > 20
+        # Checkpointing saves training memory, but only adds overhead during
+        # no-grad evaluation/inference.
+        use_ckpt = (
+            self.training
+            and torch.is_grad_enabled()
+            and self.config.use_gradient_checkpointing
+            and num_steps > 20
+        )
 
         # Initial conditions are differentiable functions of u, not parameters.
         x, theta = self.encoder(u)  # (B, n, d_x), (B, n, n)
-
-        predictions = [self.readout(x, theta)]
 
         if return_trajectories:
             states = [x]
             substrates = [theta]
         else:
+            predictions = [self.readout(x, theta)]
             # Streaming eval: track only the previous substrate for motion.
             theta_prev = theta
-            motion_accum = torch.zeros(1, device=u.device, dtype=u.dtype)
+            motion_accum = theta.new_zeros(())
 
+        deltas = timestamps[:, 1:] - timestamps[:, :-1]  # (B,T-1)
         for step in range(num_steps - 1):
-            dt = timestamps[:, step + 1] - timestamps[:, step]  # (B,)
+            dt = deltas[:, step]  # (B,)
             u_t = u[:, step]  # (B, d_u)
             if use_ckpt:
                 x, theta = checkpoint(self._step, x, theta, u_t, dt, use_reentrant=False)
             else:
                 x, theta = self._step(x, theta, u_t, dt)
-            predictions.append(self.readout(x, theta))
             if return_trajectories:
                 states.append(x)
                 substrates.append(theta)
             else:
+                predictions.append(self.readout(x, theta))
                 diff = theta - theta_prev
                 motion_accum = motion_accum + diff.pow(2).sum(dim=(-1, -2)).mean().sqrt()
                 theta_prev = theta
 
-        pred_traj = torch.stack(predictions, dim=1)  # (B, T, d_y)
-
         if return_trajectories:
             state_traj = torch.stack(states, dim=1)  # (B, T, n, d_x)
             substrate_traj = torch.stack(substrates, dim=1)  # (B, T, n, n)
+            pred_traj = self.readout.forward_sequence(state_traj, substrate_traj)  # (B,T,d_y)
             output: dict[str, Tensor] = {
                 "states": state_traj,
                 "substrates": substrate_traj,
                 "predictions": pred_traj,
             }
         else:
+            pred_traj = torch.stack(predictions, dim=1)  # (B, T, d_y)
             n_intervals = max(num_steps - 1, 1)
             output = {
                 "predictions": pred_traj,

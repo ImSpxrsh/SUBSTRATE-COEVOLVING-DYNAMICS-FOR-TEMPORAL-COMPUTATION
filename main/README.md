@@ -29,7 +29,7 @@ python experiments/run_benchmark.py --smoke --dataset synthetic --epochs 1 --out
 # Smoke test (~2 min on M-series Mac)
 python experiments/run_full_comparison.py --smoke
 
-# Paper-quality (3 seeds × 4 tasks × 8 models, ~1–2 hrs)
+# Paper-quality (3 seeds × 4 tasks × expanded model zoo, ~1–2 hrs)
 python experiments/run_full_comparison.py --epochs 150 --seeds 3 \
   --output-dir outputs/full_comparison
 ```
@@ -37,6 +37,8 @@ python experiments/run_full_comparison.py --epochs 150 --seeds 3 \
 Output: `outputs/full_comparison/table_synthetic.tex` — drop directly into the paper.
 Includes paired t-tests (SCD vs each baseline) with `*`/`**`/`***` significance stars.
 Also trains **SCD-small** (~3.4K params, matched to VanillaRNN) for fairness.
+The comparison suite includes GRU, LSTM, causal Transformer, TCN, S4D, gated SSM,
+LTC, Neural ODE, Neural CDE, reservoir, plastic-network, and EvolveGCN baselines.
 
 ### Single-dataset benchmark with all figures
 
@@ -51,22 +53,27 @@ python experiments/visualize_results.py \
   --input outputs/regime_switch.csv --show
 ```
 
+`--models baselines` runs the full baseline zoo. You can also target individual
+models, for example `--models scd,tcn,gatedssm,transformer`.
+
 Each benchmark run saves four sidecar files alongside the CSV:
 - `.history.json` — per-epoch train loss + val MSE for every model
 - `.substrates.npz` — SCD substrate trajectory for one test sample (used for heatmaps)
 - `.params.json` — parameter counts for all models
 - `.config.json` — full hyperparameter config for exact reproducibility
 
-The visualizer produces 9 figures automatically:
+The visualizer produces 11 figures automatically:
 1. **Dashboard** — 2×2 paper-ready grid (MSE bar, motion bar, scatter, loss curves)
 2. MSE bar chart with best highlighted
 3. MSE vs Substrate Motion scatter
 4. Multi-metric grouped bars (MSE / MAE / RMSE)
-5. Substrate motion bar
-6. Learning curves (train loss + val MSE per epoch)
-7. **Substrate heatmaps** — Θ snapshots at t=0, T/4, T/2, 3T/4, T−1
-8. **Substrate motion over time** — ||ΔΘ||_F per step
-9. **Parameter efficiency** — log-scale params vs MSE scatter
+5. **Metric score heatmap** — normalized score matrix across all available metrics
+6. Substrate motion bar
+7. Learning curves (train loss + val MSE per epoch)
+8. **Substrate heatmaps** — Θ snapshots at t=0, T/4, T/2, 3T/4, T−1
+9. **Substrate motion over time** — ||ΔΘ||_F per step
+10. **Parameter efficiency** — log-scale params vs MSE scatter
+11. **Runtime-quality tradeoff** — seconds vs MSE with parameter-scaled markers
 
 ### Multi-task summary figure
 
@@ -115,10 +122,11 @@ python experiments/run_benchmark.py --dataset ett-h1 \
 
 Variants: `ett-h1`, `ett-h2`, `ett-m1`, `ett-m2`
 
-### UEA Multivariate Classification
+### UCR / UEA Time-Series Classification
 
 Download any dataset from https://www.timeseriesclassification.com and place under
-`data/uea/<DatasetName>/` as `<Name>_TRAIN.arff` + `<Name>_TEST.arff`.
+`data/uea/<DatasetName>/` as `<Name>_TRAIN.ts` + `<Name>_TEST.ts`,
+`<Name>_TRAIN.arff` + `<Name>_TEST.arff`, or a preconverted `<Name>.npz`.
 
 ```bash
 python experiments/run_benchmark.py --dataset japanese-vowels \
@@ -145,6 +153,40 @@ python experiments/run_benchmark.py --dataset physionet2012 \
 python experiments/run_benchmark.py --dataset metr-la \
   --data data/traffic/metr-la.h5 --epochs 20 \
   --output outputs/metr_la_results.csv
+```
+
+### Generic CSV / NPZ / Monash TSF
+
+Use these loaders for new datasets without writing a custom class.
+
+```bash
+# Long CSV table, optionally with multiple grouped series.
+python experiments/run_benchmark.py --dataset csv \
+  --data data/custom/panel.csv \
+  --input-cols load,temp,humidity --target-cols load \
+  --group-col meter_id --time-col timestamp \
+  --seq-len 96 --forecast-horizon 1 --stride 4 \
+  --epochs 50 --output outputs/custom_csv.csv
+
+# Generic NPZ arrays: X/y, u/y, or X_train/y_train + X_test/y_test.
+python experiments/run_benchmark.py --dataset npz \
+  --data data/custom/sequences.npz --npz-split all \
+  --epochs 50 --output outputs/custom_npz.csv
+
+# Monash Time Series Forecasting Repository .tsf files.
+python experiments/run_benchmark.py --dataset tsf \
+  --data data/monash/electricity_weekly.tsf \
+  --seq-len 96 --stride 8 --epochs 50 \
+  --output outputs/monash_tsf.csv
+```
+
+Useful research controls:
+
+```bash
+python experiments/run_benchmark.py --dataset synthetic \
+  --projection-mode spd --update-mode combined \
+  --readout-mode state_and_substrate --substrate-init-mode full \
+  --num-workers 4 --deterministic --save-models
 ```
 
 ## Memory & Hardware
@@ -177,8 +219,8 @@ python experiments/run_benchmark.py \
 ```
 src/
 ├── model/          SCD model (encoder, state_flow, substrate_update, projection, readout)
-├── baselines/      VanillaRNN, NeuralODE, NeuralCDE, Reservoir, PlasticNetwork, EvolveGCN
-├── data/           synthetic, lorenz, ett, uea, physionet, metr_la, pathfinder, csv_timeseries
+├── baselines/      GRU/LSTM, Transformer, TCN, S4D, gated SSM, ODE/CDE, reservoir, plastic, EvolveGCN
+├── data/           synthetic, lorenz, ett, uea, physionet, traffic, pathfinder, csv/npz/tsf
 ├── training/       Trainer (mixed precision, cosine LR, early stopping, grad accumulation)
 ├── evaluation/     metrics, ablations (FrozenSubstrate, FrozenFeedback, NoProjection)
 └── utils/          math_utils (spd_project, normalized_laplacian, substrate_motion)
