@@ -258,8 +258,86 @@ def run_one(
 # LaTeX table generation
 # ──────────────────────────────────────────────
 
-def make_latex_table(agg: dict[tuple[str, str, str], dict], tasks: list[str]) -> str:
+def significance_stars(p: float) -> str:
+    if p < 0.001:
+        return "^{***}"
+    if p < 0.01:
+        return "^{**}"
+    if p < 0.05:
+        return "^{*}"
+    return ""
+
+
+def compute_significance(
+    raw_rows: list[dict],
+    tasks: list[str],
+    baselines: list[str],
+) -> dict[tuple[str, str], tuple[float, str]]:
+    """Paired t-test: SCD vs each baseline per task.
+
+    Returns {(task, baseline): (p_value, stars)}.
+    Requires scipy; gracefully skips if unavailable.
+    """
+    try:
+        from scipy import stats
+    except ImportError:
+        return {}
+
+    results: dict[tuple[str, str], tuple[float, str]] = {}
+    for task in tasks:
+        # Collect per-seed test MSE for SCD and each baseline.
+        scd_by_seed = {
+            r["seed"]: r["mse"]
+            for r in raw_rows
+            if r["dataset"] == task and r["split"] == "test" and r["model"] == "SCD"
+        }
+        for baseline in baselines:
+            b_by_seed = {
+                r["seed"]: r["mse"]
+                for r in raw_rows
+                if r["dataset"] == task and r["split"] == "test" and r["model"] == baseline
+            }
+            # Paired samples — same seeds only.
+            common = sorted(set(scd_by_seed) & set(b_by_seed))
+            if len(common) < 2:
+                continue
+            scd_vals = [scd_by_seed[s] for s in common]
+            b_vals = [b_by_seed[s] for s in common]
+            # One-tailed: test whether SCD MSE < baseline MSE.
+            _, p = stats.ttest_rel(scd_vals, b_vals, alternative="less")
+            results[(task, baseline)] = (float(p), significance_stars(float(p)))
+    return results
+
+
+def print_significance_table(
+    sig: dict[tuple[str, str], tuple[float, str]],
+    tasks: list[str],
+    baselines: list[str],
+) -> None:
+    if not sig:
+        print("  (scipy not installed — skipping significance tests)")
+        return
+    print("\n── Significance tests (paired t-test, SCD < baseline, one-tailed) ──")
+    header = f"{'Baseline':<18}" + "".join(f"{t:<26}" for t in tasks)
+    print(header)
+    for b in baselines:
+        row = f"{b:<18}"
+        for t in tasks:
+            if (t, b) in sig:
+                p, stars = sig[(t, b)]
+                row += f"p={p:.4f} {stars or 'ns':<6}          "
+            else:
+                row += f"{'—':<26}"
+        print(row)
+
+
+def make_latex_table(
+    agg: dict[tuple[str, str, str], dict],
+    tasks: list[str],
+    sig: dict[tuple[str, str], tuple[float, str]] | None = None,
+) -> str:
     models_order = ["SCD", "VanillaRNN", "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN"]
+    baselines_order = [m for m in models_order if m != "SCD"]
     display_names = {
         "SCD": r"\textbf{SCD (ours)}",
         "VanillaRNN": "GRU",
@@ -276,29 +354,48 @@ def make_latex_table(agg: dict[tuple[str, str, str], dict], tasks: list[str]) ->
     }
 
     col_spec = "l" + "".join(["r" for _ in tasks])
+    has_sig = bool(sig)
+    footnote = (
+        r"\footnotesize{$^{*}p<0.05$, $^{**}p<0.01$, $^{***}p<0.001$ "
+        r"(paired $t$-test, SCD vs.\ baseline, one-tailed).}"
+        if has_sig else ""
+    )
     lines = [
         r"\begin{table}[t]",
         r"\centering",
         r"\caption{Test MSE (mean\,$\pm$\,std over seeds). Lower is better. "
-        r"SCD uses a co-evolving substrate; all others use a fixed interaction medium.}",
+        r"SCD uses a co-evolving substrate; all others use a fixed interaction medium."
+        + (r" Significance stars compare SCD to each baseline." if has_sig else "")
+        + "}",
         r"\label{tab:synthetic_results}",
         r"\begin{tabular}{" + col_spec + "}",
         r"\toprule",
-        "Method & " + " & ".join(task_display[t] for t in tasks) + r" \\",
+        "Method & " + " & ".join(task_display.get(t, t) for t in tasks) + r" \\",
         r"\midrule",
     ]
+
     for model in models_order:
         cells = [display_names.get(model, model)]
         for task in tasks:
             key = (task, "test", model)
-            if key in agg:
-                mean = agg[key]["mse_mean"]
-                std = agg[key]["mse_std"]
-                cells.append(f"{mean:.4f}\\,{{\\tiny$\\pm${std:.4f}}}")
-            else:
+            if key not in agg:
                 cells.append("—")
+                continue
+            mean = agg[key]["mse_mean"]
+            std = agg[key]["mse_std"]
+            cell = f"{mean:.4f}\\,{{\\tiny$\\pm${std:.4f}}}"
+            # Append significance stars when this is a baseline row.
+            if has_sig and model != "SCD" and sig is not None:
+                stars = sig.get((task, model), (1.0, ""))[1]
+                if stars:
+                    cell += f"\\,{{\\tiny${stars}$}}"
+            cells.append(cell)
         lines.append(" & ".join(cells) + r" \\")
-    lines += [r"\bottomrule", r"\end{tabular}", r"\end{table}"]
+
+    lines += [r"\bottomrule", r"\end{tabular}"]
+    if footnote:
+        lines.append(footnote)
+    lines.append(r"\end{table}")
     return "\n".join(lines)
 
 
@@ -385,6 +482,11 @@ def main() -> None:
 
     # Aggregate.
     agg = aggregate(all_rows)
+    baselines_list = ["VanillaRNN", "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN"]
+
+    # Statistical significance tests.
+    sig = compute_significance(all_rows, args.tasks, baselines_list)
+    print_significance_table(sig, args.tasks, baselines_list)
 
     # Print summary table to stdout.
     print("\n── Test MSE (mean ± std) ──────────────────────────────────")
@@ -396,7 +498,8 @@ def main() -> None:
         for task in args.tasks:
             key = (task, "test", model)
             if key in agg:
-                row_str += f"{agg[key]['mse_mean']:.5f} ± {agg[key]['mse_std']:.5f}     "
+                stars = sig.get((task, model), (1.0, ""))[1] if model != "SCD" else ""
+                row_str += f"{agg[key]['mse_mean']:.5f} ± {agg[key]['mse_std']:.5f} {stars:<4}  "
             else:
                 row_str += f"{'—':<22}"
         print(row_str)
@@ -408,8 +511,8 @@ def main() -> None:
         if key in agg:
             print(f"  {task:<20} M_θ = {agg[key]['substrate_motion_mean']:.6f}")
 
-    # Write LaTeX table.
-    latex = make_latex_table(agg, args.tasks)
+    # Write LaTeX table with significance stars.
+    latex = make_latex_table(agg, args.tasks, sig=sig)
     latex_path = args.output_dir / "table_synthetic.tex"
     latex_path.write_text(latex)
     print(f"\nLaTeX table → {latex_path}")

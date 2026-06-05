@@ -408,6 +408,31 @@ def write_rows(path: Path, rows: list[dict]) -> None:
         writer.writerows(rows)
 
 
+@torch.no_grad()
+def _save_substrate_snapshots(
+    model: SCDModel,
+    loader: DataLoader,
+    device: torch.device,
+    csv_path: Path,
+) -> None:
+    """Run one batch through SCD with full trajectories and save Θ snapshots."""
+    model.eval()
+    try:
+        u, timestamps, y = next(iter(loader))
+        u = u.to(device)
+        timestamps = timestamps.to(device)
+        out = model(u, timestamps, return_trajectories=True)
+        if "substrates" not in out:
+            return
+        # Take the first sample: (T, n, n)
+        substrates = out["substrates"][0].cpu().float().numpy()
+        snap_path = csv_path.with_suffix(".substrates.npz")
+        import numpy as np
+        np.savez_compressed(str(snap_path), substrates=substrates)
+    except Exception:
+        pass  # Never break the main run over a diagnostic save.
+
+
 def _print_rich_summary(rows: list[dict], dataset: str, device: torch.device) -> None:
     try:
         from rich.console import Console
@@ -637,6 +662,18 @@ def main() -> None:
     history_path = args.output.with_suffix(".history.json")
     history_path.parent.mkdir(parents=True, exist_ok=True)
     history_path.write_text(json.dumps(all_history, indent=2))
+
+    # Save substrate snapshots from SCD for heatmap figures.
+    if trained_scd is not None:
+        _save_substrate_snapshots(trained_scd, test_loader, device, args.output)
+
+    # Save parameter counts for efficiency plot.
+    if trained_scd is not None:
+        param_counts: dict[str, int] = {"SCD": sum(p.numel() for p in trained_scd.parameters())}
+        for name, model in build_baselines(input_dim, output_dim, args).items():
+            param_counts[name] = sum(p.numel() for p in model.parameters())
+        params_path = args.output.with_suffix(".params.json")
+        params_path.write_text(json.dumps(param_counts, indent=2))
 
     _print_rich_summary(rows, args.dataset, device)
     print(f"\nWrote {args.output}")

@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("MPLBACKEND", "Agg")
 os.environ.setdefault("MPLCONFIGDIR", "/tmp/scd_mpl")
 
+import json as _json_mod
 import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
 import numpy as np
@@ -280,7 +281,127 @@ def fig_learning_curves(history_path: Path, dataset: str, out_dir: Path) -> Path
     return out
 
 
-# ── figure 6 : dashboard — all 4 key plots in one paper-ready grid ───────────
+# ── figure 6 : substrate evolution heatmaps ─────────────────────────────────
+
+def fig_substrate_heatmaps(substrates_path: Path, dataset: str, out_dir: Path) -> Path | None:
+    if not substrates_path.exists():
+        return None
+    import numpy as np
+    data = np.load(str(substrates_path))
+    substrates = data["substrates"]  # (T, n, n)
+    T = substrates.shape[0]
+    if T < 2:
+        return None
+
+    # Pick 5 evenly-spaced timepoints.
+    indices = [0, T // 4, T // 2, 3 * T // 4, T - 1]
+    labels = ["t=0 (init)", "t=T/4", "t=T/2", "t=3T/4", "t=T−1 (final)"]
+
+    vmax = float(np.abs(substrates).max())
+    vmin = -vmax
+
+    fig, axes = plt.subplots(1, 5, figsize=(13, 3))
+    fig.suptitle(
+        f"Substrate Θ evolution — {dataset}\n"
+        r"Each cell $\Theta_{ij}$ is the coupling strength from node $j$ to node $i$",
+        fontsize=10, fontweight="bold",
+    )
+    for ax, idx, label in zip(axes, indices, labels):
+        im = ax.imshow(substrates[idx], cmap="coolwarm", vmin=vmin, vmax=vmax,
+                       interpolation="nearest")
+        ax.set_title(label, fontsize=8.5)
+        ax.set_xlabel("source j", fontsize=7)
+        ax.set_ylabel("target i", fontsize=7)
+        ax.tick_params(labelsize=6)
+    fig.colorbar(im, ax=axes[-1], fraction=0.046, pad=0.04, label="Θ weight")
+    fig.tight_layout()
+
+    out = out_dir / f"{dataset}_substrate_heatmaps.png"
+    fig.savefig(out, bbox_inches="tight")
+    plt.close(fig)
+    return out
+
+
+def fig_substrate_motion_over_time(substrates_path: Path, dataset: str, out_dir: Path) -> Path | None:
+    """Per-step ||ΔΘ||_F showing *when* the substrate adapts most."""
+    if not substrates_path.exists():
+        return None
+    import numpy as np
+    data = np.load(str(substrates_path))
+    substrates = data["substrates"]  # (T, n, n)
+    if substrates.shape[0] < 2:
+        return None
+
+    diffs = substrates[1:] - substrates[:-1]           # (T-1, n, n)
+    motion = np.sqrt((diffs ** 2).sum(axis=(-1, -2)))   # (T-1,)
+    steps = np.arange(1, len(motion) + 1)
+
+    fig, ax = plt.subplots(figsize=(7, 3))
+    ax.plot(steps, motion, color=COLOURS["SCD"], linewidth=2)
+    ax.fill_between(steps, 0, motion, alpha=0.15, color=COLOURS["SCD"])
+    ax.set_xlabel("Time step", fontsize=10)
+    ax.set_ylabel(r"$\|\Delta\Theta_t\|_F$", fontsize=10)
+    ax.set_title(
+        f"Substrate motion per step — {dataset}\n"
+        r"How much $\Theta$ changes at each $t$",
+        fontsize=10, fontweight="bold",
+    )
+    ax.set_xlim(1, len(motion))
+    fig.tight_layout()
+
+    out = out_dir / f"{dataset}_substrate_motion_over_time.png"
+    fig.savefig(out, bbox_inches="tight")
+    plt.close(fig)
+    return out
+
+
+# ── figure 7 : parameter efficiency scatter ──────────────────────────────────
+
+def fig_param_efficiency(
+    rows: list[dict],
+    params_path: Path,
+    dataset: str,
+    out_dir: Path,
+) -> Path | None:
+    if not params_path.exists():
+        return None
+    import json
+    param_counts: dict[str, int] = json.loads(params_path.read_text())
+
+    tr = test_rows(rows)
+    mse_map = {r["model"]: _f(r, "mse") for r in tr}
+
+    models_with_both = [m for m in mse_map if m in param_counts and mse_map[m] is not None]
+    if not models_with_both:
+        return None
+
+    fig, ax = plt.subplots(figsize=(5.5, 4))
+    for model in models_with_both:
+        params = param_counts[model]
+        mse = mse_map[model]
+        c = COLOURS.get(model, "#94A3B8")
+        is_scd = model == "SCD"
+        ax.scatter(params, mse, color=c, s=130 if is_scd else 75, zorder=5 if is_scd else 3,
+                   edgecolors="#1E293B" if is_scd else "white",
+                   linewidths=1.5 if is_scd else 0.8)
+        ax.annotate(f"{model}\n({params:,}p)", (params, mse),
+                    textcoords="offset points", xytext=(7, 2),
+                    fontsize=7.5, color=c,
+                    fontweight="bold" if is_scd else "normal")
+
+    ax.set_xlabel("Parameter count  (log scale)", fontsize=10)
+    ax.set_ylabel("Test MSE  (↓ lower is better)", fontsize=10)
+    ax.set_title(f"Parameter efficiency — {dataset}", fontsize=11, fontweight="bold")
+    ax.set_xscale("log")
+    fig.tight_layout()
+
+    out = out_dir / f"{dataset}_param_efficiency.png"
+    fig.savefig(out, bbox_inches="tight")
+    plt.close(fig)
+    return out
+
+
+# ── figure 9 : dashboard — all key plots in one paper-ready grid ─────────────
 
 def fig_dashboard(rows: list[dict], dataset: str, out_dir: Path,
                   history_path: Path | None = None) -> Path:
@@ -473,14 +594,19 @@ def main() -> None:
         print(f"Generating figures → {out_dir}")
 
     history_path = args.input.with_suffix(".history.json")
+    substrates_path = args.input.with_suffix(".substrates.npz")
+    params_path = args.input.with_suffix(".params.json")
 
     steps = [
-        ("Dashboard (all-in-one)",  lambda: fig_dashboard(rows, dataset, out_dir, history_path)),
-        ("MSE bar chart",           lambda: fig_mse_bar(rows, dataset, out_dir)),
-        ("MSE vs Substrate Motion", lambda: fig_mse_vs_motion(rows, dataset, out_dir)),
-        ("Multi-metric grouped",    lambda: fig_metrics_grouped(rows, dataset, out_dir)),
-        ("Substrate motion bar",    lambda: fig_motion_bar(rows, dataset, out_dir)),
-        ("Learning curves",         lambda: fig_learning_curves(history_path, dataset, out_dir)),
+        ("Dashboard (all-in-one)",       lambda: fig_dashboard(rows, dataset, out_dir, history_path)),
+        ("MSE bar chart",                lambda: fig_mse_bar(rows, dataset, out_dir)),
+        ("MSE vs Substrate Motion",      lambda: fig_mse_vs_motion(rows, dataset, out_dir)),
+        ("Multi-metric grouped",         lambda: fig_metrics_grouped(rows, dataset, out_dir)),
+        ("Substrate motion bar",         lambda: fig_motion_bar(rows, dataset, out_dir)),
+        ("Learning curves",              lambda: fig_learning_curves(history_path, dataset, out_dir)),
+        ("Substrate heatmaps",           lambda: fig_substrate_heatmaps(substrates_path, dataset, out_dir)),
+        ("Substrate motion over time",   lambda: fig_substrate_motion_over_time(substrates_path, dataset, out_dir)),
+        ("Parameter efficiency",         lambda: fig_param_efficiency(rows, params_path, dataset, out_dir)),
     ]
     if args.lorenz_pred and "lorenz" in dataset:
         steps.append(("Lorenz prediction curves", lambda: fig_lorenz_prediction(out_dir)))
