@@ -128,7 +128,7 @@ class PatchTSTBaseline(nn.Module):
             batch_first=True,
             norm_first=True,
         )
-        self.encoder = nn.TransformerEncoder(layer, num_layers=num_layers)
+        self.encoder = nn.TransformerEncoder(layer, num_layers=num_layers, enable_nested_tensor=False)
         self.patch_head = nn.Linear(hidden_dim, output_dim * patch_len)
         pe = _sinusoidal_encoding(max_patches, hidden_dim)
         self.register_buffer("positional_encoding", pe)
@@ -282,13 +282,17 @@ def _make_patches(x: Tensor, patch_len: int, stride: int) -> tuple[Tensor, int]:
 
 def _overlap_add(patches: Tensor, total_steps: int, patch_len: int, stride: int) -> Tensor:
     batch_size, num_patches, _, output_dim = patches.shape
+    # Absolute time position for each (patch_idx, step_within_patch) pair.
+    patch_starts = torch.arange(num_patches, device=patches.device) * stride  # (P,)
+    local_steps = torch.arange(patch_len, device=patches.device)  # (L,)
+    positions = (patch_starts.unsqueeze(-1) + local_steps.unsqueeze(0)).reshape(-1)  # (P*L,)
+    # Flatten patches for vectorised scatter_add_.
+    patches_flat = patches.reshape(batch_size, num_patches * patch_len, output_dim)  # (B,P*L,d)
+    idx = positions.unsqueeze(0).unsqueeze(-1).expand(batch_size, -1, output_dim)  # (B,P*L,d)
     out = patches.new_zeros(batch_size, total_steps, output_dim)
-    counts = patches.new_zeros(total_steps)
-    for idx in range(num_patches):
-        start = idx * stride
-        stop = start + patch_len
-        out[:, start:stop] = out[:, start:stop] + patches[:, idx]
-        counts[start:stop] = counts[start:stop] + 1.0
+    out.scatter_add_(1, idx, patches_flat)
+    counts = torch.zeros(total_steps, device=patches.device)
+    counts.scatter_add_(0, positions, torch.ones(num_patches * patch_len, device=patches.device))
     return out / counts.clamp(min=1.0).view(1, total_steps, 1)
 
 

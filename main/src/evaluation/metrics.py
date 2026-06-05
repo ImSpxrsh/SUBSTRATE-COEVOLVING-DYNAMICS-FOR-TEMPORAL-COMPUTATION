@@ -91,7 +91,7 @@ def binary_auprc(logits: Tensor, targets: Tensor) -> Tensor:
     precision = tp / (tp + fp).clamp(min=torch.finfo(scores.dtype).eps)
     recall = torch.cat([scores.new_zeros(1), recall])
     precision = torch.cat([scores.new_ones(1), precision])
-    return torch.trapz(precision, recall)
+    return torch.trapezoid(precision, recall)
 
 
 def balanced_binary_accuracy(logits: Tensor, targets: Tensor) -> Tensor:

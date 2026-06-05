@@ -16,7 +16,10 @@ class ContinuousSCDODEFunc(nn.Module):
         self.register_buffer("time_buffer", time_buffer)
 
     def interpolate_input(self, t: Tensor) -> Tensor:
-        # Boundary-preserving linear interpolation over observed input times.
+        # Linear interpolation using shared timestamps (batch dim 0).
+        # Continuous-time SCD requires all batch elements to share the same
+        # observation grid; batches with per-sample irregular timestamps must
+        # be padded to a common grid before calling continuous_forward.
         times = self.time_buffer[0]  # (T,)
         u = self.input_buffer  # (B,T,d_u)
         idx = torch.searchsorted(times, t.clamp(times[0], times[-1])).clamp(1, times.numel() - 1)
@@ -45,6 +48,13 @@ def odeint_adjoint_rollout(model: nn.Module, u: Tensor, timestamps: Tensor) -> T
     except ImportError as exc:
         raise ImportError("Install torchdiffeq to use continuous-time SCD.") from exc
 
+    if timestamps.shape[0] > 1 and not torch.allclose(timestamps[0], timestamps[1], atol=1e-5):
+        raise ValueError(
+            "Continuous-time SCD requires all batch elements to share the same observation "
+            "timestamps. Got differing timestamps across the batch. Either use a common "
+            "observation grid or use the discrete (default) SCD forward pass."
+        )
+
     x0, theta0 = model.encoder(u)
     batch_size = u.shape[0]
     z0 = torch.cat([x0.reshape(batch_size, -1), theta0.reshape(batch_size, -1)], dim=-1)
@@ -70,10 +80,7 @@ def continuous_forward(
     substrates = model.projection(substrates_raw.flatten(0, 1)).reshape(
         batch_size, num_steps, num_nodes, num_nodes
     )  # (B,T,n,n)
-    predictions = []
-    for step in range(num_steps):
-        predictions.append(model.readout(states[:, step], substrates[:, step]))
-    pred_traj = torch.stack(predictions, dim=1)  # (B,T,d_y)
+    pred_traj = model.readout.forward_sequence(states, substrates)  # (B,T,d_y)
     output = {"states": states, "substrates": substrates, "predictions": pred_traj}
     if y is not None:
         assert y.shape == pred_traj.shape, f"Expected y shape {pred_traj.shape}, got {y.shape}"

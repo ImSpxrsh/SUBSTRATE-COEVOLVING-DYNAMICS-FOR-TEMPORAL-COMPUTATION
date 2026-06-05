@@ -40,7 +40,17 @@ def test_benchmark_smoke_writes_csv(tmp_path):
     assert "Wrote" in result.stdout
     with output.open(newline="") as handle:
         rows = list(csv.DictReader(handle))
-    assert {row["model"] for row in rows} == {"SCD", "FrozenSubstrate", "FrozenFeedback", "NoProjection"}
+    assert {row["model"] for row in rows} == {
+        "SCD",
+        "FrozenSubstrate",
+        "FrozenFeedback",
+        "NoProjection",
+        "NoDiffusion",
+        "NoNonlocal",
+        "NoStructuredCorrection",
+        "RandomSubstrateUpdate",
+        "FixedLearnedSubstrate",
+    }
     assert all(row["mse"] for row in rows)
     assert {row["split"] for row in rows} == {"val", "test"}
     assert all(row["seed"] for row in rows)

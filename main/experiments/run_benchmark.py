@@ -80,6 +80,7 @@ from src.evaluation.metrics import (
     mape,
     mse,
     multiclass_accuracy,
+    r2_score,
     rmse,
 )
 from src.model.scd_model import SCDConfig, SCDModel
@@ -438,6 +439,7 @@ def evaluate_model(model: nn.Module, loader: DataLoader, task: str, device: torc
             "mae": mae(predictions, y),
             "rmse": rmse(predictions, y),
             "mape": mape(predictions, y),
+            "r2": r2_score(predictions, y),
         }
         if task == "binary":
             metrics["accuracy"] = binary_accuracy(predictions, y)
@@ -497,6 +499,7 @@ def row_for(args: argparse.Namespace, split: str, task: str, model_name: str, tr
         "mae",
         "rmse",
         "mape",
+        "r2",
         "accuracy",
         "balanced_accuracy",
         "auroc",
@@ -528,6 +531,7 @@ def write_rows(path: Path, rows: list[dict]) -> None:
         "mae",
         "rmse",
         "mape",
+        "r2",
         "accuracy",
         "balanced_accuracy",
         "auroc",

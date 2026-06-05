@@ -8,6 +8,7 @@ from src.evaluation.metrics import (
     binary_f1,
     mape,
     multiclass_accuracy,
+    r2_score,
 )
 
 
@@ -31,3 +32,20 @@ def test_mape():
     predictions = torch.tensor([2.0, 4.0])
     targets = torch.tensor([1.0, 2.0])
     assert mape(predictions, targets).item() == 1.0
+
+
+def test_r2_score_perfect():
+    targets = torch.tensor([1.0, 2.0, 3.0, 4.0])
+    assert abs(r2_score(targets, targets).item() - 1.0) < 1e-6
+
+
+def test_r2_score_mean_predictor():
+    targets = torch.tensor([1.0, 2.0, 3.0, 4.0])
+    mean_pred = targets.mean().expand_as(targets)
+    assert abs(r2_score(mean_pred, targets).item()) < 1e-6
+
+
+def test_r2_score_negative_for_bad_predictor():
+    targets = torch.tensor([1.0, 2.0, 3.0, 4.0])
+    bad_pred = -targets
+    assert r2_score(bad_pred, targets).item() < 0.0

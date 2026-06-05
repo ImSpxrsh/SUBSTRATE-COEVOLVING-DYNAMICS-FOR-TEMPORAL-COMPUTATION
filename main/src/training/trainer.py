@@ -20,6 +20,7 @@ from src.evaluation.metrics import (
     mape,
     mse,
     multiclass_accuracy,
+    r2_score,
     rmse,
 )
 
@@ -205,6 +206,7 @@ class Trainer:
                 "mae": mae(predictions, y),
                 "rmse": rmse(predictions, y),
                 "mape": mape(predictions, y),
+                "r2": r2_score(predictions, y),
             }
             if self.task == "binary":
                 metrics["accuracy"] = binary_accuracy(predictions, y)
