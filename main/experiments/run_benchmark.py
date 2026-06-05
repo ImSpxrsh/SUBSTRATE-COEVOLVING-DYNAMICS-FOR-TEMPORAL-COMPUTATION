@@ -26,7 +26,16 @@ from src.baselines import (
     ReservoirBaseline,
     VanillaRNNBaseline,
 )
-from src.data import METRLADataset, PEMSBAYDataset, PathfinderDataset, PhysioNet2012Dataset
+from src.data import (
+    ETTDataset,
+    JapaneseVowelsDataset,
+    LorenzForecastDataset,
+    METRLADataset,
+    PEMSBAYDataset,
+    PathfinderDataset,
+    PhysioNet2012Dataset,
+    load_uea_dataset,
+)
 from src.data.synthetic import (
     DelayedCopyDataset,
     DelayedSumDataset,
@@ -104,6 +113,37 @@ def build_dataset(args: argparse.Namespace) -> tuple[Dataset, str]:
         dataset = PathfinderDataset(args.root, manifest=args.manifest, num_classes=args.num_classes)
         return _limit_dataset(dataset, 32 if args.smoke else args.limit), "multiclass"
 
+    if args.dataset == "lorenz":
+        dataset = LorenzForecastDataset(
+            num_samples=64 if args.smoke else args.num_samples,
+            seq_len=20 if args.smoke else args.seq_len,
+            seed=args.seed,
+        )
+        return dataset, "regression"
+
+    if args.dataset in ("ett-h1", "ett-h2", "ett-m1", "ett-m2"):
+        assert args.data is not None, "--data is required for ETT datasets"
+        dataset = ETTDataset(
+            args.data,
+            seq_len=12 if args.smoke else args.seq_len,
+            horizon=1,
+            target_only=False,
+            stride=args.stride,
+        )
+        return _limit_dataset(dataset, 64 if args.smoke else args.limit), "regression"
+
+    if args.dataset == "japanese-vowels":
+        assert args.root is not None, "--root is required for japanese-vowels"
+        split = "train" if args.smoke else "all"
+        dataset = JapaneseVowelsDataset(args.root, split=split)
+        return _limit_dataset(dataset, 32 if args.smoke else args.limit), "multiclass"
+
+    if args.dataset == "uea":
+        assert args.root is not None, "--root is required for uea"
+        assert args.uea_name is not None, "--uea-name is required for uea"
+        dataset = load_uea_dataset(args.root, args.uea_name, split="all")
+        return _limit_dataset(dataset, 32 if args.smoke else args.limit), "multiclass"
+
     raise ValueError(f"Unknown dataset {args.dataset}")
 
 
@@ -133,10 +173,12 @@ def split_loaders(dataset: Dataset, batch_size: int, seed: int, split_path: Path
     train_set = Subset(dataset, splits["train"])
     val_set = Subset(dataset, splits["val"])
     test_set = Subset(dataset, splits["test"])
+    # pin_memory only helps CUDA; skip for CPU/MPS to avoid overhead.
+    pin = torch.cuda.is_available()
     return (
-        DataLoader(train_set, batch_size=batch_size, shuffle=True),
-        DataLoader(val_set, batch_size=batch_size, shuffle=False),
-        DataLoader(test_set, batch_size=batch_size, shuffle=False),
+        DataLoader(train_set, batch_size=batch_size, shuffle=True, pin_memory=pin),
+        DataLoader(val_set, batch_size=batch_size, shuffle=False, pin_memory=pin),
+        DataLoader(test_set, batch_size=batch_size, shuffle=False, pin_memory=pin),
     )
 
 
@@ -330,7 +372,15 @@ def write_rows(path: Path, rows: list[dict]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset", choices=["synthetic", "physionet2012", "metr-la", "pems-bay", "pathfinder"], default="synthetic")
+    parser.add_argument(
+        "--dataset",
+        choices=[
+            "synthetic", "physionet2012", "metr-la", "pems-bay", "pathfinder",
+            "lorenz", "ett-h1", "ett-h2", "ett-m1", "ett-m2",
+            "japanese-vowels", "uea",
+        ],
+        default="synthetic",
+    )
     parser.add_argument("--synthetic-task", choices=["delayed_copy", "delayed_sum", "regime_switch", "irregular_delayed_copy"], default="delayed_copy")
     parser.add_argument("--root", default=None)
     parser.add_argument("--data", default=None)
@@ -355,21 +405,48 @@ def main() -> None:
     parser.add_argument("--low-rank-r", type=int, default=4)
     parser.add_argument("--factored-rank", type=int, default=8)
     parser.add_argument("--seed", type=int, default=23)
-    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--device", default=None, help="Device override; auto-detects MPS/CUDA/CPU if unset")
     parser.add_argument("--models", default="scd,ablations,baselines")
     parser.add_argument("--output", type=Path, default=Path("outputs/results.csv"))
     parser.add_argument("--split-file", type=Path, default=None)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--uea-name", default=None, help="Dataset name for --dataset uea")
+    parser.add_argument("--stride", type=int, default=1, help="Sliding window stride for ETT")
+    parser.add_argument(
+        "--low-memory",
+        action="store_true",
+        help="Reduce model size and batch size for 16 GB machines",
+    )
     args = parser.parse_args()
 
+    if args.low_memory:
+        if args.num_nodes > 16:
+            args.num_nodes = 16
+        if args.state_dim > 16:
+            args.state_dim = 16
+        if args.hidden_dim > 32:
+            args.hidden_dim = 32
+        if args.batch_size > 4:
+            args.batch_size = 4
+
     torch.manual_seed(args.seed)
+
+    # Auto-detect device: prefer MPS on Apple Silicon, then CUDA, then CPU.
+    if args.device is not None:
+        device = torch.device(args.device)
+    elif torch.cuda.is_available():
+        device = torch.device("cuda")
+    elif torch.backends.mps.is_available():
+        device = torch.device("mps")
+    else:
+        device = torch.device("cpu")
+
     dataset, task = build_dataset(args)
     split_path = args.split_file
     if split_path is None:
         split_path = Path("outputs/splits") / f"{args.dataset}_{args.synthetic_task}_seed{args.seed}.json"
     train_loader, val_loader, test_loader = split_loaders(dataset, args.batch_size, args.seed, split_path)
     input_dim, output_dim = infer_shapes(dataset)
-    device = torch.device(args.device)
     selected = {part.strip().lower() for part in args.models.split(",") if part.strip()}
     rows: list[dict] = []
 

@@ -1,6 +1,8 @@
 """Datasets for substrate co-evolution."""
 
 from .csv_timeseries import load_csv_sequences
+from .ett import ETTDataset
+from .lorenz import LorenzDataset, LorenzForecastDataset
 from .metr_la import METRLADataset, PEMSBAYDataset, TrafficForecastDataset, load_adjacency
 from .pathfinder import PathfinderDataset
 from .physionet import PhysioNet2012Dataset, PhysioNetDataset
@@ -12,11 +14,16 @@ from .synthetic import (
     TensorSequenceDataset,
     sliding_window_sequences,
 )
+from .uea import JapaneseVowelsDataset, load_uea_dataset
 
 __all__ = [
     "DelayedCopyDataset",
     "DelayedSumDataset",
+    "ETTDataset",
     "IrregularDelayedCopyDataset",
+    "JapaneseVowelsDataset",
+    "LorenzDataset",
+    "LorenzForecastDataset",
     "METRLADataset",
     "PEMSBAYDataset",
     "PathfinderDataset",
@@ -27,5 +34,6 @@ __all__ = [
     "TrafficForecastDataset",
     "load_adjacency",
     "load_csv_sequences",
+    "load_uea_dataset",
     "sliding_window_sequences",
 ]

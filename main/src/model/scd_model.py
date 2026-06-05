@@ -29,7 +29,7 @@ class SCDConfig:
     readout_mode: str = "state_and_substrate"
     use_continuous_time: bool = False
     dt: float = 0.1
-    use_gradient_checkpointing: bool = False
+    use_gradient_checkpointing: bool = True
     interaction_temperature_init: float | None = None
     diffusion_weight_init: float = 0.1
     update_mode: str = "attention"
@@ -118,7 +118,13 @@ class SCDModel(nn.Module):
         theta_new = self.projection(theta_raw)  # (B, n, n)
         return x_new, theta_new
 
-    def forward(self, u: Tensor, timestamps: Tensor, y: Tensor | None = None) -> dict[str, Tensor]:
+    def forward(
+        self,
+        u: Tensor,
+        timestamps: Tensor,
+        y: Tensor | None = None,
+        return_trajectories: bool = True,
+    ) -> dict[str, Tensor]:
         assert u.ndim == 3, f"Expected u shape (B, T, d_u), got {u.shape}"
         batch_size, num_steps, input_dim = u.shape
         assert input_dim == self.config.input_dim, f"Expected input dim {self.config.input_dim}, got {input_dim}"
@@ -131,41 +137,55 @@ class SCDModel(nn.Module):
 
             return continuous_forward(self, u, timestamps, y)
 
+        # Use gradient checkpointing when sequence is long enough to matter.
+        use_ckpt = self.config.use_gradient_checkpointing and num_steps > 20
+
         # Initial conditions are differentiable functions of u, not parameters.
         x, theta = self.encoder(u)  # (B, n, d_x), (B, n, n)
 
-        states = [x]
-        substrates = [theta]
         predictions = [self.readout(x, theta)]
 
+        if return_trajectories:
+            states = [x]
+            substrates = [theta]
+        else:
+            # Streaming eval: track only the previous substrate for motion.
+            theta_prev = theta
+            motion_accum = torch.zeros(1, device=u.device, dtype=u.dtype)
+
         for step in range(num_steps - 1):
-            # Actual per-sample time increment: dt_k = t_{k+1} - t_k.
             dt = timestamps[:, step + 1] - timestamps[:, step]  # (B,)
             u_t = u[:, step]  # (B, d_u)
-            if self.config.use_gradient_checkpointing and num_steps > 1:
-                x, theta = checkpoint(
-                    self._step,
-                    x,
-                    theta,
-                    u_t,
-                    dt,
-                    use_reentrant=False,
-                )
+            if use_ckpt:
+                x, theta = checkpoint(self._step, x, theta, u_t, dt, use_reentrant=False)
             else:
                 x, theta = self._step(x, theta, u_t, dt)
-            states.append(x)
-            substrates.append(theta)
             predictions.append(self.readout(x, theta))
+            if return_trajectories:
+                states.append(x)
+                substrates.append(theta)
+            else:
+                diff = theta - theta_prev
+                motion_accum = motion_accum + diff.pow(2).sum(dim=(-1, -2)).mean().sqrt()
+                theta_prev = theta
 
-        # Stack trajectories along time: x in (B,T,n,d_x), Theta in (B,T,n,n).
-        state_traj = torch.stack(states, dim=1)  # (B, T, n, d_x)
-        substrate_traj = torch.stack(substrates, dim=1)  # (B, T, n, n)
         pred_traj = torch.stack(predictions, dim=1)  # (B, T, d_y)
-        output = {
-            "states": state_traj,
-            "substrates": substrate_traj,
-            "predictions": pred_traj,
-        }
+
+        if return_trajectories:
+            state_traj = torch.stack(states, dim=1)  # (B, T, n, d_x)
+            substrate_traj = torch.stack(substrates, dim=1)  # (B, T, n, n)
+            output: dict[str, Tensor] = {
+                "states": state_traj,
+                "substrates": substrate_traj,
+                "predictions": pred_traj,
+            }
+        else:
+            n_intervals = max(num_steps - 1, 1)
+            output = {
+                "predictions": pred_traj,
+                "substrate_motion_scalar": motion_accum / n_intervals,
+            }
+
         if y is not None:
             assert y.shape == pred_traj.shape, f"Expected y shape {pred_traj.shape}, got {y.shape}"
             output["loss"] = torch.mean((pred_traj - y).pow(2))

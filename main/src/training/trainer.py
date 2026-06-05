@@ -23,6 +23,23 @@ from src.evaluation.metrics import (
 )
 
 
+def _auto_device() -> torch.device:
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def _autocast_ctx(device: torch.device):
+    """Return an autocast context for mixed precision on the given device."""
+    if device.type == "cuda":
+        return torch.autocast("cuda", dtype=torch.float16)
+    if device.type == "mps":
+        return torch.autocast("mps", dtype=torch.bfloat16)
+    return torch.autocast("cpu", dtype=torch.bfloat16, enabled=False)
+
+
 def check_gradient_health(model: nn.Module) -> bool:
     import warnings
 
@@ -51,14 +68,18 @@ class Trainer:
         patience: int = 15,
         scheduler: str = "cosine",
         warmup_epochs: int = 5,
+        grad_accum_steps: int = 1,
+        mixed_precision: bool = True,
     ) -> None:
         self.model = model
         self.grad_clip = grad_clip
-        self.device = torch.device("cpu") if device is None else torch.device(device)
+        self.device = _auto_device() if device is None else torch.device(device)
         self.task = task
         self.patience = patience
         self.warmup_epochs = warmup_epochs
         self.scheduler_type = scheduler
+        self.grad_accum_steps = max(1, grad_accum_steps)
+        self.mixed_precision = mixed_precision
         self.model.to(self.device)
         self.optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
         self._lr = lr
@@ -88,16 +109,21 @@ class Trainer:
         self.model.train()
         total = 0.0
         count = 0
-        for batch in loader:
+        self.optimizer.zero_grad(set_to_none=True)
+        ctx = _autocast_ctx(self.device) if self.mixed_precision else torch.autocast("cpu", enabled=False)
+        for step, batch in enumerate(loader):
             u, timestamps, y = self._move_batch(batch)
-            self.optimizer.zero_grad(set_to_none=True)
-            output = self.model(u, timestamps, y)
-            loss, _ = total_loss(output, y, timestamps=timestamps, task=self.task)
+            with ctx:
+                output = self.model(u, timestamps, y)
+                loss, _ = total_loss(output, y, timestamps=timestamps, task=self.task)
+                loss = loss / self.grad_accum_steps
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip)
-            self.optimizer.step()
-            total += float(loss.detach())
+            total += float(loss.detach()) * self.grad_accum_steps
             count += 1
+            if (step + 1) % self.grad_accum_steps == 0 or (step + 1) == len(loader):
+                torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip)
+                self.optimizer.step()
+                self.optimizer.zero_grad(set_to_none=True)
         return total / max(count, 1)
 
     @torch.no_grad()
@@ -107,13 +133,20 @@ class Trainer:
         metric_counts: dict[str, int] = {}
         total_motion = 0.0
         count = 0
-        from src.utils.math_utils import substrate_motion
+        ctx = _autocast_ctx(self.device) if self.mixed_precision else torch.autocast("cpu", enabled=False)
 
         for batch in loader:
             u, timestamps, y = self._move_batch(batch)
-            output = self.model(u, timestamps, y)
+            with ctx:
+                output = self.model(u, timestamps, y)
             predictions = output["predictions"]
-            motion = substrate_motion(output["substrates"])
+            # substrate_motion is returned directly by the model during eval
+            # (it does not buffer the full trajectory to save memory).
+            if "substrate_motion_scalar" in output:
+                motion_val = float(output["substrate_motion_scalar"].detach())
+            else:
+                from src.utils.math_utils import substrate_motion as _sm
+                motion_val = float(_sm(output["substrates"]).detach())
             metrics = {
                 "mse": mse(predictions, y),
                 "mae": mae(predictions, y),
@@ -132,7 +165,7 @@ class Trainer:
                 if torch.isfinite(value):
                     accum[name] = accum.get(name, 0.0) + float(value.detach())
                     metric_counts[name] = metric_counts.get(name, 0) + 1
-            total_motion += float(motion.detach())
+            total_motion += motion_val
             count += 1
         denom = max(count, 1)
         result = {name: value / max(metric_counts.get(name, 1), 1) for name, value in accum.items()}
