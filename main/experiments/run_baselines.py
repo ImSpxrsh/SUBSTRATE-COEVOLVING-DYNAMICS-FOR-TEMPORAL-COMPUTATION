@@ -14,11 +14,16 @@ import torch
 from torch.utils.data import DataLoader
 
 from src.baselines import (
+    DLinearBaseline,
     EvolveGCNBaseline,
+    InformerBaseline,
     NeuralCDEBaseline,
     NeuralODEBaseline,
+    NLinearBaseline,
+    PatchTSTBaseline,
     PlasticNetworkBaseline,
     ReservoirBaseline,
+    TimesNetBaseline,
     VanillaRNNBaseline,
 )
 from src.data.synthetic import DelayedCopyDataset, DelayedSumDataset, RegimeSwitchDataset
@@ -56,6 +61,11 @@ def main() -> None:
     loader = DataLoader(dataset, batch_size=4, shuffle=False)
     models = {
         "VanillaRNN": VanillaRNNBaseline(4, 4, hidden_dim=32),
+        "NLinear": NLinearBaseline(4, 4, max_len=64),
+        "DLinear": DLinearBaseline(4, 4, max_len=64, moving_avg=5),
+        "PatchTST": PatchTSTBaseline(4, 4, hidden_dim=32, patch_len=4, stride=2, num_heads=2, num_layers=1),
+        "Informer": InformerBaseline(4, 4, hidden_dim=32, num_heads=2, num_layers=1),
+        "TimesNet": TimesNetBaseline(4, 4, hidden_dim=32, num_blocks=1),
         "NeuralODE": NeuralODEBaseline(4, 4, hidden_dim=32),
         "NeuralCDE": NeuralCDEBaseline(4, 4, hidden_dim=32),
         "Reservoir": ReservoirBaseline(4, 4, hidden_dim=32),

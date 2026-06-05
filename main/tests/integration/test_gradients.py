@@ -68,6 +68,30 @@ def test_frozen_ablation_substrate_constant():
         )
 
 
+def test_extended_ablation_forward_shapes():
+    from src.evaluation.ablations import (
+        FixedLearnedSubstrateModel,
+        NoDiffusionWrapper,
+        NoNonlocalInteractionWrapper,
+        NoStructuredCorrectionWrapper,
+        RandomSubstrateUpdateWrapper,
+    )
+
+    model = make_small_model()
+    u = torch.randn(2, 8, 4)
+    ts = torch.arange(8).float().unsqueeze(0).expand(2, -1)
+    wrappers = [
+        NoDiffusionWrapper(model),
+        NoNonlocalInteractionWrapper(model),
+        NoStructuredCorrectionWrapper(model),
+        RandomSubstrateUpdateWrapper(model),
+        FixedLearnedSubstrateModel(make_small_model()),
+    ]
+    for wrapper in wrappers:
+        out = wrapper(u, ts, return_trajectories=False)
+        assert out["predictions"].shape == (2, 8, 4)
+
+
 def test_gradient_checkpointing_same_result():
     model_no_ckpt = make_small_model(use_grad_ckpt=False)
     model_ckpt = make_small_model(use_grad_ckpt=True)
@@ -78,4 +102,3 @@ def test_gradient_checkpointing_same_result():
     out1 = model_no_ckpt(u, ts, y)
     out2 = model_ckpt(u, ts, y)
     assert torch.allclose(out1["predictions"], out2["predictions"], atol=1e-5)
-

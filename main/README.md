@@ -37,8 +37,9 @@ python experiments/run_full_comparison.py --epochs 150 --seeds 3 \
 Output: `outputs/full_comparison/table_synthetic.tex` — drop directly into the paper.
 Includes paired t-tests (SCD vs each baseline) with `*`/`**`/`***` significance stars.
 Also trains **SCD-small** (~3.4K params, matched to VanillaRNN) for fairness.
-The comparison suite includes GRU, LSTM, causal Transformer, TCN, S4D, gated SSM,
-LTC, Neural ODE, Neural CDE, reservoir, plastic-network, and EvolveGCN baselines.
+The comparison suite includes GRU, LSTM, NLinear, DLinear, causal Transformer,
+PatchTST-style, Informer-style, TimesNet-style, TCN, S4D, gated SSM, LTC,
+Neural ODE, Neural CDE, reservoir, plastic-network, and EvolveGCN baselines.
 
 ### Single-dataset benchmark with all figures
 
@@ -55,6 +56,10 @@ python experiments/visualize_results.py \
 
 `--models baselines` runs the full baseline zoo. You can also target individual
 models, for example `--models scd,tcn,gatedssm,transformer`.
+
+The ablation suite includes frozen substrate, frozen feedback, no projection,
+no diffusion, no nonlocal interaction, no structured correction, random
+substrate updates, and a separately trained fixed learned substrate model.
 
 Each benchmark run saves four sidecar files alongside the CSV:
 - `.history.json` — per-epoch train loss + val MSE for every model
@@ -189,6 +194,9 @@ python experiments/run_benchmark.py --dataset synthetic \
   --num-workers 4 --deterministic --save-models
 ```
 
+See `docs/literature_positioning.md` for the related-work map and the empirical
+claims the ablation suite is designed to support.
+
 ## Memory & Hardware
 
 Designed to run on a 16 GB MacBook (M-series). Key flags:
@@ -219,7 +227,7 @@ python experiments/run_benchmark.py \
 ```
 src/
 ├── model/          SCD model (encoder, state_flow, substrate_update, projection, readout)
-├── baselines/      GRU/LSTM, Transformer, TCN, S4D, gated SSM, ODE/CDE, reservoir, plastic, EvolveGCN
+├── baselines/      GRU/LSTM, linear TS, PatchTST/Informer/TimesNet, TCN/S4D/SSM, ODE/CDE, reservoir, plastic, EvolveGCN
 ├── data/           synthetic, lorenz, ett, uea, physionet, traffic, pathfinder, csv/npz/tsf
 ├── training/       Trainer (mixed precision, cosine LR, early stopping, grad accumulation)
 ├── evaluation/     metrics, ablations (FrozenSubstrate, FrozenFeedback, NoProjection)

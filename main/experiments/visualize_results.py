@@ -37,10 +37,20 @@ COLOURS = {
     "FrozenSubstrate": "#F59E0B",
     "FrozenFeedback":  "#F97316",
     "NoProjection":    "#EF4444",
+    "NoDiffusion":     "#D97706",
+    "NoNonlocal":      "#B45309",
+    "NoStructuredCorrection": "#FB7185",
+    "RandomSubstrateUpdate":  "#BE123C",
+    "FixedLearnedSubstrate":  "#FBBF24",
     # Baselines — distinct hues
     "VanillaRNN":      "#6B7280",   # grey
     "LSTM":            "#9CA3AF",   # light grey
+    "NLinear":         "#64748B",   # slate
+    "DLinear":         "#475569",   # dark slate
     "Transformer":     "#7C3AED",   # violet
+    "PatchTST":        "#A855F7",   # purple
+    "Informer":        "#C084FC",   # light purple
+    "TimesNet":        "#2563EB",   # blue
     "TCN":             "#0F766E",   # green-teal
     "S4D":             "#4F46E5",   # indigo
     "GatedSSM":        "#16A34A",   # green
@@ -51,12 +61,24 @@ COLOURS = {
     "PlasticNetwork":  "#EC4899",   # pink
     "EvolveGCN":       "#14B8A6",   # cyan-teal
 }
-ABLATIONS = {"FrozenSubstrate", "FrozenFeedback", "NoProjection"}
+ABLATIONS = {
+    "FrozenSubstrate",
+    "FrozenFeedback",
+    "NoProjection",
+    "NoDiffusion",
+    "NoNonlocal",
+    "NoStructuredCorrection",
+    "RandomSubstrateUpdate",
+    "FixedLearnedSubstrate",
+}
 MODEL_ORDER = [
     "SCD", "SCD-small", "SCD-combined", "SCD-spd",
-    "Transformer", "TCN", "S4D", "GatedSSM", "LTC", "LSTM", "VanillaRNN",
+    "NLinear", "DLinear", "Transformer", "PatchTST", "Informer", "TimesNet",
+    "TCN", "S4D", "GatedSSM", "LTC", "LSTM", "VanillaRNN",
     "NeuralCDE", "EvolveGCN", "PlasticNetwork", "NeuralODE", "Reservoir",
-    "FrozenSubstrate", "FrozenFeedback", "NoProjection",
+    "FrozenSubstrate", "FrozenFeedback", "NoProjection", "NoDiffusion",
+    "NoNonlocal", "NoStructuredCorrection", "RandomSubstrateUpdate",
+    "FixedLearnedSubstrate",
 ]
 
 plt.rcParams.update({

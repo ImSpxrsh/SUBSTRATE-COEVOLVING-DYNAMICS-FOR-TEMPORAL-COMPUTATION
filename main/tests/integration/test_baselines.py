@@ -1,12 +1,17 @@
 import torch
 
 from src.baselines import (
+    DLinearBaseline,
     EvolveGCNBaseline,
     GatedSSMBaseline,
+    InformerBaseline,
     NeuralCDEBaseline,
     NeuralODEBaseline,
+    NLinearBaseline,
+    PatchTSTBaseline,
     PlasticNetworkBaseline,
     ReservoirBaseline,
+    TimesNetBaseline,
     TemporalConvNetBaseline,
     VanillaRNNBaseline,
 )
@@ -17,6 +22,11 @@ def test_baselines_forward_shapes():
     timestamps = torch.arange(6).float().unsqueeze(0).expand(2, -1)
     baselines = [
         VanillaRNNBaseline(4, 3, hidden_dim=8),
+        NLinearBaseline(4, 3, max_len=16),
+        DLinearBaseline(4, 3, max_len=16, moving_avg=3),
+        PatchTSTBaseline(4, 3, hidden_dim=8, patch_len=3, stride=2, num_heads=2, num_layers=1),
+        InformerBaseline(4, 3, hidden_dim=8, num_heads=2, num_layers=1),
+        TimesNetBaseline(4, 3, hidden_dim=8, num_blocks=1, top_k=2),
         NeuralODEBaseline(4, 3, hidden_dim=8),
         NeuralCDEBaseline(4, 3, hidden_dim=8),
         TemporalConvNetBaseline(4, 3, hidden_dim=8, num_layers=2),

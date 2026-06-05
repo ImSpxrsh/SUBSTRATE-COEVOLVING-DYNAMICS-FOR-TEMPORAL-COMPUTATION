@@ -28,16 +28,21 @@ from torch.utils.data import DataLoader, random_split
 
 from src.baselines import (
     CausalTransformerBaseline,
+    DLinearBaseline,
     EvolveGCNBaseline,
     GatedSSMBaseline,
+    InformerBaseline,
     LSTMBaseline,
     LTCBaseline,
     NeuralCDEBaseline,
     NeuralODEBaseline,
+    NLinearBaseline,
+    PatchTSTBaseline,
     PlasticNetworkBaseline,
     ReservoirBaseline,
     S4DBaseline,
     TemporalConvNetBaseline,
+    TimesNetBaseline,
     VanillaRNNBaseline,
 )
 from src.data.synthetic import DelayedCopyDataset, DelayedSumDataset, IrregularDelayedCopyDataset, RegimeSwitchDataset
@@ -133,11 +138,22 @@ def make_scd(
 
 def make_baselines(input_dim: int, output_dim: int, smoke: bool) -> dict[str, nn.Module]:
     h = 64 if smoke else 128
+    max_len = 512
+    patch_len = 8 if smoke else 16
+    patch_stride = patch_len // 2
     return {
         "VanillaRNN":    VanillaRNNBaseline(input_dim, output_dim, hidden_dim=h),
         "LSTM":          LSTMBaseline(input_dim, output_dim, hidden_dim=h),
+        "NLinear":       NLinearBaseline(input_dim, output_dim, max_len=max_len),
+        "DLinear":       DLinearBaseline(input_dim, output_dim, max_len=max_len, moving_avg=patch_len),
         "Transformer":   CausalTransformerBaseline(input_dim, output_dim, hidden_dim=h,
                              num_heads=4 if h >= 64 else 2, num_layers=2),
+        "PatchTST":      PatchTSTBaseline(input_dim, output_dim, hidden_dim=h,
+                             patch_len=patch_len, stride=patch_stride,
+                             num_heads=4 if h >= 64 else 2, num_layers=2),
+        "Informer":      InformerBaseline(input_dim, output_dim, hidden_dim=h,
+                             num_heads=4 if h >= 64 else 2, num_layers=2),
+        "TimesNet":      TimesNetBaseline(input_dim, output_dim, hidden_dim=h, num_blocks=2),
         "TCN":           TemporalConvNetBaseline(input_dim, output_dim, hidden_dim=h,
                              num_layers=5),
         "S4D":           S4DBaseline(input_dim, output_dim, hidden_dim=h, num_layers=4,
@@ -357,7 +373,8 @@ def make_latex_table(
 ) -> str:
     models_order = [
         "SCD", "SCD-small", "SCD-combined", "SCD-spd",
-        "VanillaRNN", "LSTM", "Transformer", "TCN", "S4D", "GatedSSM", "LTC",
+        "NLinear", "DLinear", "VanillaRNN", "LSTM", "Transformer", "PatchTST",
+        "Informer", "TimesNet", "TCN", "S4D", "GatedSSM", "LTC",
         "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN",
     ]
     baselines_order = [m for m in models_order if not m.startswith("SCD")]
@@ -368,7 +385,12 @@ def make_latex_table(
         "SCD-spd":        r"\textbf{SCD-SPD (ours)}",
         "VanillaRNN":     "GRU",
         "LSTM":           "LSTM",
+        "NLinear":        "NLinear",
+        "DLinear":        "DLinear",
         "Transformer":    "Transformer",
+        "PatchTST":       "PatchTST",
+        "Informer":       "Informer",
+        "TimesNet":       "TimesNet",
         "TCN":            "TCN",
         "S4D":            "S4D",
         "GatedSSM":       "Gated SSM",
@@ -518,7 +540,8 @@ def main() -> None:
     agg = aggregate(all_rows)
     baselines_list = [
         "SCD-small", "SCD-combined", "SCD-spd",
-        "VanillaRNN", "LSTM", "Transformer", "TCN", "S4D", "GatedSSM", "LTC",
+        "NLinear", "DLinear", "VanillaRNN", "LSTM", "Transformer", "PatchTST",
+        "Informer", "TimesNet", "TCN", "S4D", "GatedSSM", "LTC",
         "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN",
     ]
 
@@ -532,7 +555,8 @@ def main() -> None:
     print(header)
     models_order = [
         "SCD", "SCD-small", "SCD-combined", "SCD-spd",
-        "VanillaRNN", "LSTM", "Transformer", "TCN", "S4D", "GatedSSM", "LTC",
+        "NLinear", "DLinear", "VanillaRNN", "LSTM", "Transformer", "PatchTST",
+        "Informer", "TimesNet", "TCN", "S4D", "GatedSSM", "LTC",
         "NeuralODE", "NeuralCDE", "Reservoir", "PlasticNetwork", "EvolveGCN",
     ]
     for model in models_order:

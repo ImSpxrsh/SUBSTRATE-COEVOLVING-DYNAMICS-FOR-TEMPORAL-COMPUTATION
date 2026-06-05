@@ -23,16 +23,21 @@ from src.training.trainer import CompatModel, Trainer
 
 from src.baselines import (
     CausalTransformerBaseline,
+    DLinearBaseline,
     EvolveGCNBaseline,
     GatedSSMBaseline,
+    InformerBaseline,
     LSTMBaseline,
     LTCBaseline,
     NeuralCDEBaseline,
     NeuralODEBaseline,
+    NLinearBaseline,
+    PatchTSTBaseline,
     PlasticNetworkBaseline,
     ReservoirBaseline,
     S4DBaseline,
     TemporalConvNetBaseline,
+    TimesNetBaseline,
     VanillaRNNBaseline,
 )
 from src.data import (
@@ -55,7 +60,16 @@ from src.data.synthetic import (
     IrregularDelayedCopyDataset,
     RegimeSwitchDataset,
 )
-from src.evaluation.ablations import FrozenFeedbackWrapper, FrozenSubstrateWrapper, NoProjectionWrapper
+from src.evaluation.ablations import (
+    FixedLearnedSubstrateModel,
+    FrozenFeedbackWrapper,
+    FrozenSubstrateWrapper,
+    NoDiffusionWrapper,
+    NoNonlocalInteractionWrapper,
+    NoProjectionWrapper,
+    NoStructuredCorrectionWrapper,
+    RandomSubstrateUpdateWrapper,
+)
 from src.evaluation.metrics import (
     balanced_binary_accuracy,
     binary_accuracy,
@@ -317,11 +331,24 @@ def build_scd(input_dim: int, output_dim: int, args: argparse.Namespace) -> SCDM
 def build_baselines(input_dim: int, output_dim: int, args: argparse.Namespace) -> dict[str, nn.Module]:
     h = args.hidden_dim
     n_heads = 4 if h >= 64 else 2
+    max_len = max(args.seq_len, args.history_len, 512)
+    patch_len = max(4, min(16, max_len // 4))
+    patch_stride = max(1, patch_len // 2)
     return {
         "VanillaRNN":  VanillaRNNBaseline(input_dim, output_dim, hidden_dim=h),
         "LSTM":        LSTMBaseline(input_dim, output_dim, hidden_dim=h),
+        "NLinear":     NLinearBaseline(input_dim, output_dim, max_len=max_len),
+        "DLinear":     DLinearBaseline(input_dim, output_dim, max_len=max_len, moving_avg=min(25, max(3, patch_len))),
         "Transformer": CausalTransformerBaseline(input_dim, output_dim, hidden_dim=max(h, 32),
                            num_heads=n_heads, num_layers=2),
+        "PatchTST":    PatchTSTBaseline(
+            input_dim, output_dim, hidden_dim=max(h, 32),
+            patch_len=patch_len, stride=patch_stride,
+            num_heads=n_heads, num_layers=2,
+        ),
+        "Informer":    InformerBaseline(input_dim, output_dim, hidden_dim=max(h, 32),
+                           num_heads=n_heads, num_layers=2),
+        "TimesNet":    TimesNetBaseline(input_dim, output_dim, hidden_dim=max(h, 32), num_blocks=2),
         "TCN":         TemporalConvNetBaseline(input_dim, output_dim, hidden_dim=h, num_layers=5),
         "S4D":         S4DBaseline(input_dim, output_dim, hidden_dim=h, num_layers=4),
         "GatedSSM":    GatedSSMBaseline(input_dim, output_dim, hidden_dim=h, num_layers=2),
@@ -770,6 +797,7 @@ def main() -> None:
     rows: list[dict] = []
     all_history: dict[str, list[dict]] = {}
     saved_models: list[Path] = []
+    extra_param_counts: dict[str, int] = {}
 
     trained_scd: SCDModel | None = None
     if "scd" in selected or "ablations" in selected:
@@ -796,6 +824,10 @@ def main() -> None:
             "FrozenSubstrate": FrozenSubstrateWrapper(trained_scd),
             "FrozenFeedback": FrozenFeedbackWrapper(trained_scd),
             "NoProjection": NoProjectionWrapper(trained_scd),
+            "NoDiffusion": NoDiffusionWrapper(trained_scd),
+            "NoNonlocal": NoNonlocalInteractionWrapper(trained_scd),
+            "NoStructuredCorrection": NoStructuredCorrectionWrapper(trained_scd),
+            "RandomSubstrateUpdate": RandomSubstrateUpdateWrapper(trained_scd),
         }.items():
             start = time.perf_counter()
             metrics = evaluate_model(model, val_loader, task, device)
@@ -803,6 +835,24 @@ def main() -> None:
             elapsed = time.perf_counter() - start
             rows.append(row_for(args, "val", task, name, None, metrics, elapsed))
             rows.append(row_for(args, "test", task, name, None, test_metrics, elapsed))
+
+        fixed_model = FixedLearnedSubstrateModel(build_scd(input_dim, output_dim, args))
+        start = time.perf_counter()
+        train_loss, history = train_model(
+            fixed_model, train_loader, task, args.epochs,
+            args.lr, args.weight_decay, args.grad_clip, device,
+            use_regularizers=True, val_loader=val_loader,
+            model_name="FixedLearnedSubstrate", patience=args.patience,
+        )
+        all_history["FixedLearnedSubstrate"] = history
+        metrics = evaluate_model(fixed_model, val_loader, task, device)
+        test_metrics = evaluate_model(fixed_model, test_loader, task, device)
+        elapsed = time.perf_counter() - start
+        rows.append(row_for(args, "val", task, "FixedLearnedSubstrate", train_loss, metrics, elapsed))
+        rows.append(row_for(args, "test", task, "FixedLearnedSubstrate", train_loss, test_metrics, elapsed))
+        extra_param_counts["FixedLearnedSubstrate"] = sum(p.numel() for p in fixed_model.parameters())
+        if args.save_models:
+            saved_models.append(save_model_artifact(fixed_model, args, "FixedLearnedSubstrate", task, test_metrics, history))
 
     baseline_catalog = build_baselines(input_dim, output_dim, args)
     valid_selectors = {"all", "scd", "ablations", "baselines"} | {
@@ -856,6 +906,7 @@ def main() -> None:
         param_counts: dict[str, int] = {}
         if trained_scd is not None:
             param_counts["SCD"] = sum(p.numel() for p in trained_scd.parameters())
+        param_counts.update(extra_param_counts)
         for name, model in baseline_catalog.items():
             param_counts[name] = sum(p.numel() for p in model.parameters())
         params_path = args.output.with_suffix(".params.json")
