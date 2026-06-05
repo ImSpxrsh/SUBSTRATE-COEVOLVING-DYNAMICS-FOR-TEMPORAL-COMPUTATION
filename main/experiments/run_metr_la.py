@@ -1,4 +1,9 @@
-"""METR-LA experiment entrypoint placeholder for phase 7."""
+"""Run SCD on local METR-LA traffic data."""
 
-raise NotImplementedError("METR-LA experiments are scheduled for phase 7.")
+from __future__ import annotations
 
+from run_traffic import main
+
+
+if __name__ == "__main__":
+    main(default_dataset="metr-la")

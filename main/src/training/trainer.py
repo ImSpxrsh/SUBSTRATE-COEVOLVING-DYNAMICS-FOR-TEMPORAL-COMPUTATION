@@ -7,6 +7,7 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from .losses import total_loss
+from src.evaluation.metrics import binary_accuracy, binary_auroc, mae, mse, multiclass_accuracy, rmse
 
 
 def check_gradient_health(model: nn.Module) -> bool:
@@ -33,10 +34,12 @@ class Trainer:
         grad_clip: float = 1.0,
         weight_decay: float = 1.0e-4,
         device: torch.device | str | None = None,
+        task: str = "regression",
     ) -> None:
         self.model = model
         self.grad_clip = grad_clip
         self.device = torch.device("cpu") if device is None else torch.device(device)
+        self.task = task
         self.model.to(self.device)
         self.optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
 
@@ -52,7 +55,7 @@ class Trainer:
             u, timestamps, y = self._move_batch(batch)
             self.optimizer.zero_grad(set_to_none=True)
             output = self.model(u, timestamps, y)
-            loss, _ = total_loss(output, y, timestamps=timestamps)
+            loss, _ = total_loss(output, y, timestamps=timestamps, task=self.task)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip)
             self.optimizer.step()
@@ -63,7 +66,8 @@ class Trainer:
     @torch.no_grad()
     def evaluate(self, loader: DataLoader) -> dict[str, float]:
         self.model.eval()
-        total_mse = 0.0
+        accum: dict[str, float] = {}
+        metric_counts: dict[str, int] = {}
         total_motion = 0.0
         count = 0
         from src.utils.math_utils import substrate_motion
@@ -71,13 +75,28 @@ class Trainer:
         for batch in loader:
             u, timestamps, y = self._move_batch(batch)
             output = self.model(u, timestamps, y)
-            mse = torch.mean((output["predictions"] - y).pow(2))
+            predictions = output["predictions"]
             motion = substrate_motion(output["substrates"])
-            total_mse += float(mse.detach())
+            metrics = {
+                "mse": mse(predictions, y),
+                "mae": mae(predictions, y),
+                "rmse": rmse(predictions, y),
+            }
+            if self.task == "binary":
+                metrics["accuracy"] = binary_accuracy(predictions, y)
+                metrics["auroc"] = binary_auroc(predictions, y)
+            elif self.task == "multiclass":
+                metrics["accuracy"] = multiclass_accuracy(predictions, y)
+            for name, value in metrics.items():
+                if torch.isfinite(value):
+                    accum[name] = accum.get(name, 0.0) + float(value.detach())
+                    metric_counts[name] = metric_counts.get(name, 0) + 1
             total_motion += float(motion.detach())
             count += 1
         denom = max(count, 1)
-        return {"mse": total_mse / denom, "substrate_motion": total_motion / denom}
+        result = {name: value / max(metric_counts.get(name, 1), 1) for name, value in accum.items()}
+        result["substrate_motion"] = total_motion / denom
+        return result
 
     def fit(self, train_loader: DataLoader, val_loader: DataLoader | None = None, epochs: int = 20) -> list[dict[str, float]]:
         history: list[dict[str, float]] = []

@@ -14,3 +14,37 @@ python experiments/run_synthetic.py --smoke --task delayed_copy --irregular
 python experiments/run_ablations.py --smoke --task delayed_copy
 python experiments/run_baselines.py --smoke --task delayed_copy
 ```
+
+## Real Dataset Loaders
+
+PhysioNet 2012:
+
+```bash
+python experiments/run_physionet.py --root /path/to/challenge-2012 --split a
+```
+
+Expected layout is `set-a/*.txt` plus `Outcomes-a.txt`. Records are parsed from
+`Time,Parameter,Value`, binned into hourly sequences, forward-filled, and paired
+with repeated mortality targets.
+
+METR-LA / PEMS-BAY:
+
+```bash
+python experiments/run_metr_la.py --data /path/to/metr-la.npz
+python experiments/run_pems_bay.py --data /path/to/pems-bay.npz
+python experiments/run_traffic.py --dataset metr-la --data /path/to/metr-la.h5
+```
+
+Traffic files may be `.npz`, numeric `.csv`, or DCRNN-style `.h5` when
+`pandas`/`tables` are installed. The loader creates sliding windows for
+forecasting with `--history-len` and `--horizon`.
+
+Pathfinder / LRA-style:
+
+```bash
+python experiments/run_pathfinder.py --root /path/to/pathfinder.npz
+python experiments/run_pathfinder.py --root /path/to/images --manifest metadata.csv
+```
+
+The `.npz` form expects `images`/`labels` or `x`/`y`. Manifest mode expects CSV
+columns `path,label`; image loading uses Pillow.
