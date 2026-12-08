@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Substrate-Coevolving Dynamics</title>
+<meta name="claude:search" content="A dark, Apple-style project website for Substrate-Coevolving Dynamics (SCD), a sequence model in which a latent state and its computational substrate matrix evolve together. Visitors watch a live 3D graph whose edges change as the state flows, play with a simulator of the coupled equations, compare projection operators, and browse the baseline zoo, ablations, datasets and an early result. Glass navigation, animated sections, interactive heatmaps.">
+<meta name="description" content="A coupled flow–geometry framework where state x(t) and substrate Θ(t) co-evolve.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+/* VOICE: calm, exact, Apple keynote — the math stays visible, the copy stays short.
+   IDEA: a living circuit board: wires (Θ) re-route themselves while current (x) flows.
+   PICTURE: a WebGL graph whose edges are the substrate, simulated live; a 2D playground of the same equations.
+   COLOUR and TYPE: true black, #f5f5f7 ink, cyan for x, violet for Θ, red/blue for signed weights; SF Pro / Inter.
+   LAYOUT: full-bleed bands, 1080px column, sticky glass nav, cards with 3D tilt. */
+:root{color-scheme:dark;--bg:#000;--bg2:#0b0b0d;--card:#151517;--line:rgba(255,255,255,.09);--ink:#f5f5f7;--mute:#86868b;--soft:#a1a1a6;--blue:#2997ff;--cyan:#64d2ff;--violet:#bf5af2;--red:#ff453a;--green:#30d158;--orange:#ff9f0a;--r:22px}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Inter",system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:clip;letter-spacing:-.01em}
+h1,h2,h3{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Inter",system-ui,sans-serif;letter-spacing:-.03em;text-wrap:balance;margin:0}
+h2{font-size:clamp(34px,5.4vw,56px);line-height:1.06;font-weight:700}
+h3{font-size:21px;line-height:1.2;font-weight:600;letter-spacing:-.02em}
+p{margin:0}a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:.9em;overflow-wrap:anywhere}
+.wrap{max-width:1080px;margin:0 auto;padding:0 max(22px,4vw)}
+.band{padding:clamp(80px,12vw,150px) 0;position:relative}
+.alt{background:var(--bg2)}
+.lede{font-size:clamp(19px,2.2vw,24px);line-height:1.4;color:var(--soft);max-width:760px;margin-top:20px;font-weight:500;letter-spacing:-.015em}
+.lede b{color:var(--ink);font-weight:600}
+.kicker{color:var(--violet);font-weight:600;font-size:17px;margin-bottom:10px;display:block}
+.fine{font-size:13px;color:var(--mute);line-height:1.45}
+:focus-visible{outline:3px solid var(--blue);outline-offset:3px;border-radius:8px}
+
+nav{position:fixed;inset:0 0 auto;z-index:50;height:52px;background:rgba(10,10,12,.72);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;gap:26px;height:100%}
+nav .brand{font-weight:600;color:var(--ink);font-size:16px;display:flex;align-items:center;gap:9px;white-space:nowrap}
+nav .brand:hover{text-decoration:none}
+nav .links{display:flex;gap:22px;margin-left:auto;overflow-x:auto;scrollbar-width:none}
+nav .links a{color:var(--soft);font-size:13px;white-space:nowrap;padding:14px 0;transition:color .2s}
+nav .links a:hover,nav .links a.on{color:var(--ink);text-decoration:none}
+.pill{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 22px;border-radius:980px;font-weight:500;font-size:16px;border:0;cursor:pointer;font-family:inherit;transition:transform .2s,background .2s}
+.pill.blue{background:var(--blue);color:#fff}.pill.blue:hover{background:#0a84ff;text-decoration:none}
+.pill.ghost{background:transparent;color:var(--blue);border:1px solid rgba(41,151,255,.5)}.pill.ghost:hover{background:rgba(41,151,255,.1);text-decoration:none}
+.pill:active{transform:scale(.97)}
+nav .pill{min-height:30px;padding:0 14px;font-size:13px}
+
+.hero{min-height:100svh;display:grid;place-items:center;text-align:center;position:relative;overflow:hidden;padding:100px 0 60px}
+#gl{position:absolute;inset:0;width:100%;height:100%;display:block}
+.hero .fallback{position:absolute;inset:0;background:radial-gradient(55% 50% at 50% 45%,rgba(191,90,242,.22),transparent 70%),radial-gradient(40% 40% at 30% 70%,rgba(100,210,255,.16),transparent 70%)}
+.hero::after{content:"";position:absolute;inset:0;background:radial-gradient(45% 40% at 50% 50%,rgba(0,0,0,.6),transparent 85%);pointer-events:none;z-index:1}
+.hero .inner{position:relative;z-index:2;pointer-events:none}
+.hero .inner a{pointer-events:auto}
+.hero .tag{display:inline-block;font-size:14px;color:var(--soft);padding:6px 14px;border:1px solid var(--line);border-radius:980px;background:rgba(20,20,22,.6);backdrop-filter:blur(10px);margin-bottom:26px}
+.hero h1{font-size:clamp(42px,7.6vw,96px);line-height:1.02;font-weight:700;max-width:1000px;margin:0 auto;letter-spacing:-.045em}
+.grad{background:linear-gradient(100deg,#64d2ff 0%,#a98bff 50%,#ff7ad9 100%);-webkit-background-clip:text;background-clip:text;color:transparent}
+.hero .sub{font-size:clamp(18px,2.2vw,23px);color:var(--soft);max-width:680px;margin:26px auto 0;line-height:1.4;font-weight:500}
+.hero .cta{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin-top:36px}
+.scrollcue{position:absolute;bottom:26px;left:50%;translate:-50% 0;z-index:2;width:26px;height:42px;border:2px solid rgba(255,255,255,.35);border-radius:14px}
+.scrollcue::after{content:"";position:absolute;left:50%;top:8px;width:4px;height:8px;margin-left:-2px;border-radius:2px;background:#fff;animation:cue 1.8s infinite}
+@keyframes cue{0%{opacity:0;transform:translateY(0)}30%{opacity:1}100%{opacity:0;transform:translateY(14px)}}
+
+.rv{opacity:0;transform:translateY(40px);transition:opacity 1s cubic-bezier(.2,.7,.2,1),transform 1s cubic-bezier(.2,.7,.2,1)}
+.rv.in{opacity:1;transform:none}
+.tilt{transform-style:preserve-3d;will-change:transform}
+.tilt.in{transition:transform .5s cubic-bezier(.2,.7,.2,1),opacity 1s}
+.card{background:var(--card);border-radius:var(--r);padding:28px;border:1px solid var(--line);position:relative;overflow:hidden}
+.glare{position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .3s;background:radial-gradient(400px circle at var(--gx,50%) var(--gy,50%),rgba(255,255,255,.09),transparent 45%)}
+.card:hover .glare{opacity:1}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:clamp(22px,3vw,36px);position:relative;overflow:hidden}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:56px}
+
+.eqs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:56px}
+.eq{font-family:"Times New Roman",Georgia,serif;font-size:clamp(22px,2.6vw,30px);letter-spacing:0;line-height:1.5;margin-top:18px;overflow-x:auto;white-space:nowrap;transform:translateZ(30px)}
+.eq i{font-style:italic}.eq .x{color:var(--cyan)}.eq .t{color:var(--violet)}.eq sub{font-size:.6em}
+.eq .term{display:inline-block;border-bottom:2px solid transparent;transition:border-color .3s;padding:0 2px}
+.eq .term:hover{border-color:currentColor}
+.terms{display:grid;gap:10px;margin-top:20px}
+.terms div{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;font-size:14.5px;color:var(--soft);align-items:baseline}
+.terms b{font-family:"Times New Roman",Georgia,serif;font-size:17px;color:var(--ink);font-weight:400;font-style:italic;min-width:88px}
+.badge{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:600;padding:5px 12px;border-radius:980px}
+
+.pipe{margin-top:64px;perspective:1400px}
+.pipe .stage{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px;transform:rotateX(24deg);transform-style:preserve-3d;transition:transform 1.4s cubic-bezier(.2,.7,.2,1)}
+.pipe.in .stage{transform:rotateX(0)}
+.node{background:linear-gradient(180deg,#1d1d1f,#141416);border:1px solid var(--line);border-radius:18px;padding:20px 18px;position:relative;transition:transform .45s cubic-bezier(.2,.7,.2,1),border-color .4s,box-shadow .4s}
+.node.hot{transform:translateZ(50px) translateY(-6px);border-color:rgba(191,90,242,.6);box-shadow:0 30px 60px -20px rgba(191,90,242,.4)}
+.node .sym{font-family:"Times New Roman",Georgia,serif;font-size:30px;font-style:italic;line-height:1;margin-bottom:14px;height:34px}
+.node b{display:block;font-size:16px;font-weight:600}
+.node span{display:block;font-size:13px;color:var(--mute);margin-top:4px;line-height:1.4}
+.node:not(:last-child)::after{content:"";position:absolute;right:-12px;top:50%;width:10px;height:2px;background:#3a3a3c}
+.loopnote{text-align:center;margin-top:22px;font-size:14px;color:var(--soft)}
+.loopnote span{display:inline-block;padding:8px 16px;border-radius:980px;border:1px solid rgba(191,90,242,.4);color:#d9a8f7;background:rgba(191,90,242,.08)}
+
+.play{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:16px;margin-top:48px}
+.viz{position:relative;aspect-ratio:1/1;max-height:560px;width:100%}
+.viz canvas{position:absolute;inset:0;width:100%;height:100%}
+.vizhead{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.ctrls{display:flex;flex-direction:column;gap:16px}
+.seg{display:inline-flex;background:#1d1d1f;border-radius:12px;padding:3px;gap:2px;flex-wrap:wrap}
+.seg button{border:0;background:transparent;color:var(--soft);font-family:inherit;font-size:13.5px;font-weight:500;padding:0 13px;min-height:36px;border-radius:9px;cursor:pointer;transition:background .25s,color .25s}
+.seg button[aria-pressed=true]{background:#3a3a3c;color:var(--ink);box-shadow:0 2px 8px rgba(0,0,0,.4)}
+.sl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;font-size:14px;color:var(--soft)}
+.sl output{font-variant-numeric:tabular-nums;color:var(--ink);font-weight:600}
+.sl input{grid-column:1/-1}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:44px;background:transparent;margin:0}
+input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(90deg,var(--c,var(--violet)) var(--p,50%),#3a3a3c var(--p,50%))}
+input[type=range]::-moz-range-track{height:4px;border-radius:2px;background:#3a3a3c}
+input[type=range]::-moz-range-progress{height:4px;border-radius:2px;background:var(--c,var(--violet))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:24px;height:24px;border-radius:50%;background:#fff;margin-top:-10px;box-shadow:0 2px 8px rgba(0,0,0,.5)}
+input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radius:50%;background:#fff}
+.lbl{font-size:13px;color:var(--mute);font-weight:600;margin-bottom:8px}
+.toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;font-size:15px;color:var(--soft);cursor:pointer}
+.toggle input{appearance:none;-webkit-appearance:none;width:51px;height:31px;border-radius:16px;background:#3a3a3c;position:relative;cursor:pointer;transition:background .25s;flex:none;margin:0}
+.toggle input::after{content:"";position:absolute;top:2px;left:2px;width:27px;height:27px;border-radius:50%;background:#fff;transition:transform .25s;box-shadow:0 2px 4px rgba(0,0,0,.3)}
+.toggle input:checked{background:var(--green)}
+.toggle input:checked::after{transform:translateX(20px)}
+.btns{display:flex;gap:10px;flex-wrap:wrap}
+.btn{background:#1d1d1f;border:1px solid var(--line);color:var(--ink);border-radius:980px;min-height:40px;padding:0 18px;font-family:inherit;font-size:14px;font-weight:500;cursor:pointer}
+.btn:hover{background:#2c2c2e}
+.readouts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.ro{background:#1d1d1f;border-radius:14px;padding:12px 14px}
+.ro span{display:block;font-size:12px;color:var(--mute);font-weight:600}
+.ro b{display:block;font-size:22px;letter-spacing:-.03em;font-variant-numeric:tabular-nums;margin-top:2px}
+.spark{height:120px;position:relative;margin-top:6px}
+.spark canvas{position:absolute;inset:0;width:100%;height:100%}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--soft)}
+.legend span{display:inline-flex;align-items:center;gap:7px}
+.legend span::before{content:"";width:10px;height:10px;border-radius:3px;background:var(--c)}
+
+.projs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-top:48px}
+.proj{padding:18px}
+.proj svg{width:100%;aspect-ratio:1;display:block;border-radius:10px;transform:translateZ(30px)}
+.proj h3{font-size:17px;margin-top:14px}
+.proj .f{font-family:"Times New Roman",Georgia,serif;font-size:15px;color:var(--soft);margin-top:6px;line-height:1.35}
+
+.zoo{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:48px}
+.zoo .card h3{font-size:17px;color:var(--soft);font-weight:600}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.chip{font-size:14px;padding:7px 13px;border-radius:980px;background:#232325;color:var(--ink)}
+.abl{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:48px}
+.abl .card{padding:20px}
+.abl .card b{display:block;font-size:16px}
+.abl .card span{display:block;font-size:13.5px;color:var(--mute);margin-top:6px;line-height:1.4}
+.abl .n{font-size:13px;color:var(--violet);font-weight:600;margin-bottom:10px;display:block}
+.claims{counter-reset:c;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:10px 28px;margin-top:40px;padding:0;list-style:none}
+.claims li{counter-increment:c;display:grid;grid-template-columns:34px minmax(0,1fr);gap:10px;color:var(--soft);font-size:16px;padding:14px 0;border-top:1px solid var(--line)}
+.claims li::before{content:counter(c);font-weight:700;color:var(--ink);font-size:20px;letter-spacing:-.03em}
+
+.row{display:grid;grid-template-columns:150px minmax(0,1fr) 64px;gap:14px;align-items:center;margin-top:12px;font-size:14px}
+.row .lab{color:var(--soft);display:flex;align-items:center;gap:8px}
+.row .num{text-align:right;font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap}
+.track{height:26px;border-radius:8px;background:#232325;overflow:hidden}
+.track i{display:block;height:100%;width:0;border-radius:8px;transition:width 1.1s cubic-bezier(.2,.7,.2,1)}
+.tagx{font-size:11px;padding:2px 7px;border-radius:980px;font-weight:600}
+.note{border:1px solid rgba(255,159,10,.35);background:rgba(255,159,10,.07);color:#ffd28a;border-radius:14px;padding:14px 16px;font-size:14px;line-height:1.5;margin-top:22px}
+
+.data{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px;margin-top:48px}
+.data .card{padding:20px}
+.data b{display:block;font-size:17px}
+.data span{display:block;color:var(--mute);font-size:13.5px;margin-top:6px;line-height:1.4}
+.data em{font-style:normal;font-size:12px;font-weight:600;color:var(--green);display:block;margin-top:8px}
+.figs{columns:2 260px;column-gap:28px;margin-top:22px;padding:0;list-style:none}
+.figs li{break-inside:avoid;padding:9px 0;border-top:1px solid var(--line);color:var(--soft);font-size:15px;display:flex;gap:12px}
+.figs li b{color:var(--ink);font-variant-numeric:tabular-nums;width:22px;flex:none}
+
+.code{background:#0d0d0f;border:1px solid var(--line);border-radius:18px;overflow:hidden}
+.code .top{display:flex;align-items:center;justify-content:space-between;padding:8px 10px 8px 18px;border-bottom:1px solid var(--line);font-size:13px;color:var(--mute)}
+.code .top button{background:#1d1d1f;color:var(--ink);border:0;border-radius:8px;min-height:32px;padding:0 12px;font-family:inherit;font-size:13px;font-weight:500;cursor:pointer}
+pre{margin:0;padding:18px;overflow-x:auto;font:13.5px/1.65 ui-monospace,"SF Mono",Menlo,monospace;color:#d1d1d6}
+pre .c{color:#6c7986}
+table.hw{width:100%;border-collapse:collapse;margin-top:14px;font-size:14px}
+.hw td{padding:10px 0;border-top:1px solid var(--line);color:var(--soft);vertical-align:top}
+.hw td:first-child{color:var(--ink);white-space:nowrap;padding-right:16px}
+
+footer{border-top:1px solid var(--line);padding:40px 0 60px;color:var(--mute);font-size:12.5px;line-height:1.6}
+footer .wrap{display:grid;gap:12px}
+
+@media(max-width:900px){
+  .eqs,.two,.play{grid-template-columns:minmax(0,1fr)}
+  .pipe .stage{grid-template-columns:minmax(0,1fr);transform:none}
+  .node:not(:last-child)::after{right:auto;left:50%;top:auto;bottom:-12px;width:2px;height:10px}
+  .projs{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .zoo{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .abl{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:600px){
+  nav .links{display:none}
+  nav .pill{margin-left:auto}
+  .projs{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .zoo,.abl{grid-template-columns:minmax(0,1fr)}
+  .row{grid-template-columns:104px minmax(0,1fr) 54px;gap:10px;font-size:13px}
+  .ro b{font-size:18px}
+  .hw td:first-child{white-space:normal}
+}
+@media(prefers-reduced-motion:reduce){
+  *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+  .rv{opacity:1;transform:none}
+}
+</style>
+</head>
+<body>
+
+<nav aria-label="Primary">
+  <div class="wrap">
+    <a class="brand" href="#top">
+      <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><g stroke="#bf5af2" stroke-width="1.4" opacity=".8" fill="none"><path d="M5 7L12 4L19 9L16 18L7 17Z"/><path d="M5 7L16 18M12 4L7 17"/></g><g fill="#64d2ff"><circle cx="5" cy="7" r="2.2"/><circle cx="12" cy="4" r="2.2"/><circle cx="19" cy="9" r="2.2"/><circle cx="16" cy="18" r="2.2"/><circle cx="7" cy="17" r="2.2"/></g></svg>
+      SCD
+    </a>
+    <div class="links">
+      <a href="#idea">Idea</a><a href="#model">Model</a><a href="#play">Playground</a><a href="#projections">Projections</a><a href="#baselines">Baselines</a><a href="#ablations">Ablations</a><a href="#results">Results</a><a href="#data">Data</a><a href="#start">Get started</a>
+    </div>
+    <a class="pill blue" href="https://github.com/ImSpxrsh/SUBSTRATE-COEVOLVING-DYNAMICS-FOR-TEMPORAL-COMPUTATION">GitHub</a>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="fallback"></div>
+  <canvas id="gl" aria-hidden="true"></canvas>
+  <div class="inner wrap">
+    <span class="tag">A coupled flow–geometry framework</span>
+    <h1>The computation<br><span class="grad">evolves with the data.</span></h1>
+    <p class="sub">Substrate-Coevolving Dynamics lets a latent state x(t) and the substrate Θ(t) it flows over evolve together, every step, in one differentiable system.</p>
+    <div class="cta">
+      <a class="pill blue" href="#play">Open the playground</a>
+      <a class="pill ghost" href="#idea">How it works</a>
+    </div>
+  </div>
+  <div class="scrollcue" aria-hidden="true"></div>
+</header>
+
+<main>
+<section class="band" id="idea">
+  <div class="wrap">
+    <span class="kicker rv">The idea</span>
+    <h2 class="rv">Two dynamical systems.<br>Each one steers the other.</h2>
+    <p class="lede rv">In most sequence models the weights that route information are fixed after training. In SCD the routing medium is a <b>state variable</b>: an n × n substrate Θ, encoded from the input at t = 0 and updated by its own differential equation as the sequence unfolds.</p>
+    <div class="eqs">
+      <div class="card tilt rv"><div class="glare"></div>
+        <span class="badge" style="background:rgba(100,210,255,.12);color:var(--cyan)">State flow F<sub>φ</sub></span>
+        <div class="eq"><i class="x">dx<sub>i</sub></i>/<i>dt</i> = <span class="term" style="color:#ffd60a">φ([<i class="x">x<sub>i</sub></i>; <i>u</i>])</span> + <span class="term" style="color:#ff7ad9"><sup style="font-size:.6em">1</sup>⁄<sub>τn</sub> Σ<sub><i>j</i></sub> <i class="t">K<sub>ij</sub></i> tanh <i class="x">x<sub>j</sub></i></span> − <span class="term" style="color:#30d158"><i>L</i><sub><i class="t">Θ</i></sub><i class="x">x</i></span></div>
+        <div class="terms">
+          <div><b style="color:#ffd60a">local drive</b><span>An MLP reads each node's state together with the input.</span></div>
+          <div><b style="color:#ff7ad9">nonlocal</b><span>Every node hears every other, weighted by the substrate kernel K = Θ or softmax(Θ/√d).</span></div>
+          <div><b style="color:#30d158">diffusion</b><span>A normalized graph Laplacian built from Θ smooths the state.</span></div>
+        </div>
+      </div>
+      <div class="card tilt rv"><div class="glare"></div>
+        <span class="badge" style="background:rgba(191,90,242,.14);color:var(--violet)">Substrate update G<sub>ψ</sub></span>
+        <div class="eq"><i class="t">dΘ</i>/<i>dt</i> = <span class="term" style="color:#64d2ff"><i>α</i> U[<i class="x">x</i>]</span> − <span class="term" style="color:#ff9f0a"><i>β</i> <i class="t">Θ</i></span> + <span class="term" style="color:#bf5af2"><i>γ</i> S[<i class="x">x</i>, <i class="t">Θ</i>]</span></div>
+        <div class="terms">
+          <div><b style="color:#64d2ff">reinforce</b><span>Hebbian ⟨h<sub>i</sub>, h<sub>j</sub>⟩, attention-style ⟨Q<sub>i</sub>, K<sub>j</sub>⟩/√d, or their average.</span></div>
+          <div><b style="color:#ff9f0a">decay</b><span>Θ relaxes toward zero without reinforcement.</span></div>
+          <div><b style="color:#bf5af2">correct</b><span>An edge MLP on [x<sub>i</sub>; x<sub>j</sub>; Θ<sub>ij</sub>], or a factored low-rank version.</span></div>
+        </div>
+        <p class="fine" style="margin-top:16px">α, β, γ are kept positive as exponentials of learned log-coefficients.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band alt" id="model">
+  <div class="wrap">
+    <span class="kicker rv">The model</span>
+    <h2 class="rv">Encode. Flow. Reshape.<br>Project. Read out.</h2>
+    <p class="lede rv">The coupled system is unrolled with explicit Euler steps, x<sub>k+1</sub> = x<sub>k</sub> + Δt F and Θ<sub>k+1</sub> = Π(Θ<sub>k</sub> + Δt G). Irregular timestamps give each sample its own Δt; a continuous-time mode is also available.</p>
+    <div class="pipe rv" id="pipe">
+      <div class="stage">
+        <div class="node"><div class="sym" style="color:var(--blue)">E</div><b>Encoder</b><span>A GRU over the first w inputs gives x(0) and a low-rank or full Θ(0)</span></div>
+        <div class="node"><div class="sym" style="color:var(--cyan)">F<sub style="font-size:.5em">φ</sub></div><b>State flow</b><span>Local drive, nonlocal interaction, diffusion</span></div>
+        <div class="node"><div class="sym" style="color:var(--violet)">G<sub style="font-size:.5em">ψ</sub></div><b>Substrate update</b><span>Reinforce, decay, correct, from the current x</span></div>
+        <div class="node"><div class="sym" style="color:#ff7ad9">Π</div><b>Projection</b><span>Back onto an admissible space: symmetric, SPD, stochastic, sparse</span></div>
+        <div class="node"><div class="sym" style="color:var(--green)">ρ</div><b>Readout</b><span>Predicts y<sub>t</sub> from mean x<sub>t</sub> and a summary of Θ<sub>t</sub></span></div>
+      </div>
+      <div class="loopnote"><span>F and G read each other's output at every step: that is the co-evolution.</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="play">
+  <div class="wrap">
+    <span class="kicker rv">Playground</span>
+    <h2 class="rv">Watch the substrate move.</h2>
+    <p class="lede rv">A small, untrained version of the coupled equations running in your browser: 12 nodes, a scalar state per node, Hebbian reinforcement. Change the input, the coefficients or the projection, or <b>freeze Θ</b> to see what the substrate-frozen ablation removes.</p>
+    <div class="play">
+      <div class="panel rv">
+        <div class="vizhead">
+          <div class="seg" role="group" aria-label="View" id="view"><button type="button" data-v="graph" aria-pressed="true">Graph</button><button type="button" data-v="heat" aria-pressed="false">Θ heatmap</button></div>
+          <div class="legend"><span style="--c:#64d2ff">Θ<sub>ij</sub> &gt; 0</span><span style="--c:#ff453a">Θ<sub>ij</sub> &lt; 0</span></div>
+        </div>
+        <div class="viz" style="margin-top:14px"><canvas id="pv" aria-label="Live view of the substrate"></canvas></div>
+        <div class="readouts" style="margin-top:14px">
+          <div class="ro"><span>Step</span><b id="r-step">0</b></div>
+          <div class="ro"><span>‖ΔΘ‖<sub>F</sub> motion</span><b id="r-mot" style="color:var(--violet)">0</b></div>
+          <div class="ro"><span>‖Θ‖<sub>F</sub></span><b id="r-norm" style="color:var(--cyan)">0</b></div>
+        </div>
+      </div>
+      <div class="ctrls">
+        <div class="panel rv" style="display:flex;flex-direction:column;gap:14px">
+          <div><div class="lbl">Input u(t)</div><div class="seg" role="group" aria-label="Input" id="inp"><button type="button" data-i="sine" aria-pressed="true">Sine</button><button type="button" data-i="regime" aria-pressed="false">Regime switch</button><button type="button" data-i="pulse" aria-pressed="false">Pulses</button></div></div>
+          <div><div class="lbl">Projection Π</div><div class="seg" role="group" aria-label="Projection" id="prj"><button type="button" data-p="id" aria-pressed="false">Identity</button><button type="button" data-p="sym" aria-pressed="true">Symmetric</button><button type="button" data-p="soft" aria-pressed="false">Row-stochastic</button><button type="button" data-p="topk" aria-pressed="false">Top-k</button></div></div>
+          <label class="sl">α reinforcement<output id="o-a"></output><input type="range" id="s-a" min="0" max="3" step=".05" value="1.2" style="--c:#64d2ff"></label>
+          <label class="sl">β decay<output id="o-b"></output><input type="range" id="s-b" min="0.05" max="1.5" step=".02" value=".4" style="--c:#ff9f0a"></label>
+          <label class="sl">Diffusion weight<output id="o-g"></output><input type="range" id="s-g" min="0" max="1" step=".02" value=".2" style="--c:#30d158"></label>
+          <label class="toggle">Freeze substrate (ablation)<input type="checkbox" id="frz"></label>
+          <div class="btns"><button class="btn" type="button" id="pp">Pause</button><button class="btn" type="button" id="rs">Reset</button></div>
+        </div>
+        <div class="panel rv">
+          <div class="lbl">Last 300 steps</div>
+          <div class="spark"><canvas id="sp"></canvas></div>
+          <div class="legend" style="margin-top:10px"><span style="--c:#86868b">input u</span><span style="--c:#64d2ff">mean x</span><span style="--c:#bf5af2">substrate motion</span></div>
+        </div>
+      </div>
+    </div>
+    <p class="fine rv" style="margin-top:16px">Turn decay down and reinforcement up to see why the decay term and the projection matter: Θ grows without bound. Illustration only: random fixed weights, no training, d<sub>x</sub> = 1, explicit Euler with Δt = 0.1. The repository's model is a PyTorch module with learned φ, ψ, encoder and readout.</p>
+  </div>
+</section>
+
+<section class="band alt" id="projections">
+  <div class="wrap">
+    <span class="kicker rv">Admissible substrates</span>
+    <h2 class="rv">One raw update.<br>Five geometries.</h2>
+    <p class="lede rv">After every update, Θ is projected back onto a chosen space. Below, the same random matrix passes through each projection Π<sub>S</sub>. <a href="#projections" id="reroll">Try another matrix</a>.</p>
+    <div class="projs" id="projs"></div>
+  </div>
+</section>
+
+<section class="band" id="baselines">
+  <div class="wrap">
+    <span class="kicker rv">Baseline zoo</span>
+    <h2 class="rv">18 baselines, one harness.</h2>
+    <p class="lede rv">The multi-seed comparison trains SCD against recurrent, linear, attention, convolutional, state-space, continuous-time and adaptive-weight models, runs paired t-tests, and writes a LaTeX table with significance stars. An <b>SCD-small</b> at about 3.4K parameters is matched to the vanilla RNN for fairness.</p>
+    <div class="zoo" id="zoo"></div>
+  </div>
+</section>
+
+<section class="band alt" id="ablations">
+  <div class="wrap">
+    <span class="kicker rv">Ablations</span>
+    <h2 class="rv">Take each piece away.</h2>
+    <p class="lede rv">The central claim should not be only that SCD has low error. The ablation suite is built to test, one part at a time, whether the moving substrate is what helps.</p>
+    <div class="abl" id="abl"></div>
+    <h3 class="rv" style="margin-top:64px">What the ablations are designed to support</h3>
+    <ol class="claims rv">
+      <li>An input-conditioned initial substrate helps.</li>
+      <li>Online substrate updates help beyond the initial substrate.</li>
+      <li>Projection matters for stable substrate evolution.</li>
+      <li>Diffusion, nonlocal interaction and structured correction each contribute.</li>
+      <li>Random substrate motion is not enough; learned, coupled motion matters.</li>
+      <li>SCD is competitive with strong forecasting baselines at comparable parameter and runtime budgets.</li>
+    </ol>
+  </div>
+</section>
+
+<section class="band" id="results">
+  <div class="wrap">
+    <span class="kicker rv">An early run</span>
+    <h2 class="rv">Test error, one synthetic task.</h2>
+    <p class="lede rv">From <code>paper_table.md</code>: synthetic regression, seed 23, 60 epochs, 8 nodes, state dimension 16. Lower is better.</p>
+    <div class="two">
+      <div class="panel rv">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <h3 id="mh">Test MSE</h3>
+          <div class="seg" role="group" aria-label="Metric" id="met"><button type="button" data-m="0" aria-pressed="true">MSE</button><button type="button" data-m="1" aria-pressed="false">MAE</button><button type="button" data-m="2" aria-pressed="false">Seconds</button></div>
+        </div>
+        <div id="bars"></div>
+        <div class="legend" style="margin-top:16px"><span style="--c:var(--violet)">SCD</span><span style="--c:#a98bff">SCD ablation</span><span style="--c:#48484a">Baseline</span></div>
+      </div>
+      <div class="panel tilt rv">
+        <h3>Substrate motion</h3>
+        <p class="fine" style="margin-top:6px">Mean ‖ΔΘ‖<sub>F</sub> per step on the test set. Models without a substrate have none.</p>
+        <div id="motion"></div>
+        <div class="note"><b>Read this honestly.</b> In this single early run, SCD does not beat the vanilla RNN (0.853 vs 0.789), and its ablations land within 0.001 of it, so this run shows no benefit from the moving substrate yet. Paper results come from the multi-seed run in <code>run_full_comparison.py</code>.</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band alt" id="data">
+  <div class="wrap">
+    <span class="kicker rv">Datasets</span>
+    <h2 class="rv">From toy delays to traffic sensors.</h2>
+    <div class="data" id="dsets"></div>
+    <div class="two">
+      <div class="panel rv">
+        <h3>Eleven figures from any run</h3>
+        <p class="fine" style="margin-top:6px"><code>visualize_results.py</code> reads a benchmark CSV and its sidecar files.</p>
+        <ul class="figs" id="figs"></ul>
+      </div>
+      <div class="panel rv">
+        <h3>Built for a 16 GB MacBook</h3>
+        <p class="fine" style="margin-top:6px">Mixed precision (bfloat16 on MPS, float16 on CUDA) and gradient checkpointing for sequences over 20 steps are on by default.</p>
+        <table class="hw"><tbody>
+          <tr><td><code>--low-memory</code></td><td>Caps nodes and state at 16, hidden at 32, batch at 4</td></tr>
+          <tr><td><code>--device mps</code></td><td>Force the Apple Silicon GPU (auto-detected by default)</td></tr>
+          <tr><td><code>--patience 10</code></td><td>Tighter early stopping</td></tr>
+          <tr><td><code>--split-file</code></td><td>Replay the exact train, validation and test indices of a saved run</td></tr>
+        </tbody></table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="start">
+  <div class="wrap">
+    <span class="kicker rv">Get started</span>
+    <h2 class="rv">Two minutes to a smoke test.</h2>
+    <div class="two" style="margin-top:40px">
+      <div class="code rv"><div class="top"><span>Install and check</span><button type="button" data-copy="c1">Copy</button></div><pre id="c1">cd main
+pip install -r requirements.txt
+pytest tests/integration/test_gradients.py -v
+python experiments/run_synthetic.py --smoke --task delayed_copy
+python experiments/run_full_comparison.py --smoke</pre></div>
+      <div class="code rv"><div class="top"><span>Paper-quality comparison</span><button type="button" data-copy="c2">Copy</button></div><pre id="c2"><span class="c"># 3 seeds × 4 tasks × the full model zoo, about 1–2 hours</span>
+python experiments/run_full_comparison.py \
+  --epochs 150 --seeds 3 \
+  --output-dir outputs/full_comparison
+
+<span class="c"># research controls</span>
+python experiments/run_benchmark.py --dataset synthetic \
+  --projection-mode spd --update-mode combined \
+  --readout-mode state_and_substrate</pre></div>
+    </div>
+    <div class="two" style="margin-top:16px">
+      <div class="panel rv">
+        <h3>Where SCD sits</h3>
+        <p style="color:var(--soft);font-size:15px;margin-top:10px">Neural ODEs and CDEs evolve a hidden trajectory over a fixed medium. Liquid networks adapt the state dynamics. Fast weights, plasticity and hypernetworks update weights. Dynamic GNNs evolve graphs over observed variables. SCD evolves a <b style="color:var(--ink)">latent</b> substrate, constrained by projection, that can be analyzed on its own.</p>
+      </div>
+      <div class="panel rv">
+        <h3>Code layout</h3>
+        <table class="hw"><tbody>
+          <tr><td><code>src/model</code></td><td>encoder, state_flow, substrate_update, projection, readout</td></tr>
+          <tr><td><code>src/baselines</code></td><td>the 18-model zoo</td></tr>
+          <tr><td><code>src/data</code></td><td>synthetic, Lorenz, ETT, UEA, PhysioNet, traffic, Pathfinder, CSV/NPZ/TSF</td></tr>
+          <tr><td><code>src/evaluation</code></td><td>metrics, ablations, substrate analysis</td></tr>
+          <tr><td><code>experiments</code></td><td>benchmark harness, comparisons, figures</td></tr>
+        </tbody></table>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p><b style="color:var(--soft)">Substrate-Coevolving Dynamics for Temporal Computation: A Coupled Flow–Geometry Framework.</b> Development: Sparsh Roy, Ryan Gomez.</p>
+    <p>MIT License. Research code; results on this page are from one early run and are not the paper's final numbers.</p>
+  </div>
+</footer>
+
+<script>
+{
+const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
+const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* reveal */
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(!e.isIntersecting)return;const t=e.target;t.classList.add('in');
+  if(t.id==='pipe')runPipe();$$('.track i[data-w]',t).forEach(i=>i.style.width=i.dataset.w);io.unobserve(t)}),{threshold:.15,rootMargin:'0px 0px -40px 0px'});
+const canTilt=!RM&&matchMedia('(hover:hover)').matches;
+const bindTilt=()=>canTilt&&$$('.tilt:not([data-tb])').forEach(c=>{c.dataset.tb=1;
+  c.addEventListener('pointermove',e=>{const r=c.getBoundingClientRect(),x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;
+    c.style.transform=`perspective(900px) rotateX(${(.5-y)*7}deg) rotateY(${(x-.5)*9}deg) translateZ(6px)`;c.style.setProperty('--gx',x*100+'%');c.style.setProperty('--gy',y*100+'%')});
+  c.addEventListener('pointerleave',()=>c.style.transform='')});
+let piped=false;
+function runPipe(){if(piped)return;piped=true;const ns=$$('#pipe .node');let i=0;
+  const tick=()=>{ns.forEach((n,j)=>n.classList.toggle('hot',j===i));i=(i+1)%6;if(!RM)setTimeout(tick,i===0?1500:850)};tick()}
+const seg=(id,cb)=>$$('#'+id+' button').forEach(b=>b.addEventListener('click',()=>{$$('#'+id+' button').forEach(x=>x.setAttribute('aria-pressed',x===b));cb(b)}));
+
+/* ---------- shared math ---------- */
+const rnd=(a=-1,b=1)=>a+Math.random()*(b-a);
+const mat=n=>Array.from({length:n},()=>new Float64Array(n));
+function project(T,mode,k=4){const n=T.length,O=mat(n);
+  if(mode==='id'){for(let i=0;i<n;i++)O[i].set(T[i]);return O}
+  if(mode==='sym'){for(let i=0;i<n;i++)for(let j=0;j<n;j++)O[i][j]=(T[i][j]+T[j][i])/2;return O}
+  if(mode==='soft'){for(let i=0;i<n;i++){const m=Math.max(...T[i]);let s=0;for(let j=0;j<n;j++){O[i][j]=Math.exp(T[i][j]-m);s+=O[i][j]}for(let j=0;j<n;j++)O[i][j]/=s}return O}
+  if(mode==='topk'){for(let i=0;i<n;i++){const kap=[...T[i]].map(Math.abs).sort((a,b)=>b-a)[Math.min(k,n-1)];for(let j=0;j<n;j++)O[i][j]=T[i][j]/(1+Math.exp(-50*(Math.abs(T[i][j])-kap)))}return O}
+  if(mode==='spd'){const S=project(T,'sym'),[V,L]=jacobi(S);for(let i=0;i<n;i++)for(let j=0;j<n;j++){let s=0;for(let q=0;q<n;q++)s+=V[i][q]*Math.max(L[q],1e-4)*V[j][q];O[i][j]=s}return O}}
+function jacobi(A0){const n=A0.length,A=A0.map(r=>Float64Array.from(r)),V=mat(n);for(let i=0;i<n;i++)V[i][i]=1;
+  for(let sweep=0;sweep<60;sweep++){let off=0;for(let p=0;p<n;p++)for(let q=p+1;q<n;q++)off+=A[p][q]**2;if(off<1e-12)break;
+    for(let p=0;p<n;p++)for(let q=p+1;q<n;q++){if(Math.abs(A[p][q])<1e-14)continue;const th=(A[q][q]-A[p][p])/(2*A[p][q]),t=Math.sign(th||1)/(Math.abs(th)+Math.sqrt(th*th+1)),c=1/Math.sqrt(t*t+1),s=t*c;
+      for(let k=0;k<n;k++){const akp=A[k][p],akq=A[k][q];A[k][p]=c*akp-s*akq;A[k][q]=s*akp+c*akq}
+      for(let k=0;k<n;k++){const apk=A[p][k],aqk=A[q][k];A[p][k]=c*apk-s*aqk;A[q][k]=s*apk+c*aqk}
+      for(let k=0;k<n;k++){const vkp=V[k][p],vkq=V[k][q];V[k][p]=c*vkp-s*vkq;V[k][q]=s*vkp+c*vkq}}}
+  return[V,A.map((r,i)=>r[i])]}
+/* coupled system: x' = -x + tanh(w u + b) + (2/n) Σ Θ_ij tanh x_j + g((D^-1/2|Θ|D^-1/2)x - x);  Θ' = a h hᵀ - b Θ, h = tanh(c ⊙ x) */
+function makeSim(n){const s={n,w:[],b:[],c:[],x:new Float64Array(n),T:mat(n),k:0};
+  s.reset=()=>{for(let i=0;i<n;i++){s.w[i]=rnd(-1.6,1.6);s.b[i]=rnd(-.3,.3);s.c[i]=rnd(-1.5,1.5);s.x[i]=rnd(-.2,.2)}
+    const Z=Array.from({length:n},()=>[rnd(),rnd(),rnd()]);for(let i=0;i<n;i++)for(let j=0;j<n;j++)s.T[i][j]=(Z[i][0]*Z[j][0]+Z[i][1]*Z[j][1]+Z[i][2]*Z[j][2])*.35;s.k=0};
+  s.step=(u,p)=>{const {x,T}=s,dt=.1,tx=Array.from(x,Math.tanh),dx=new Float64Array(n),deg=new Float64Array(n);
+    for(let i=0;i<n;i++){let a=0;for(let j=0;j<n;j++)a+=Math.abs(T[i][j]);deg[i]=Math.sqrt(a+1e-6)}
+    for(let i=0;i<n;i++){let nl=0,df=0;for(let j=0;j<n;j++){nl+=T[i][j]*tx[j];df+=Math.abs(T[i][j])/(deg[i]*deg[j])*x[j]}
+      dx[i]=-x[i]+Math.tanh(s.w[i]*u+s.b[i])+nl/n*2+p.g*(df-x[i])}
+    let mot=0;
+    if(!p.freeze){const h=Array.from(x,(v,i)=>Math.tanh(s.c[i]*v)),R=mat(n);
+      for(let i=0;i<n;i++)for(let j=0;j<n;j++)R[i][j]=T[i][j]+dt*(p.a*h[i]*h[j]-p.b*T[i][j]);
+      const P=project(R,p.proj);for(let i=0;i<n;i++)for(let j=0;j<n;j++){mot+=(P[i][j]-T[i][j])**2;T[i][j]=P[i][j]}}
+    for(let i=0;i<n;i++)x[i]+=dt*dx[i];s.k++;return Math.sqrt(mot)};
+  s.reset();return s}
+const drive=(mode,k)=>mode==='sine'?Math.sin(k*.06):mode==='regime'?(Math.floor(k/150)%2?-1:1)*Math.sin(k*.06):((k%90)<8?1.6:0)-.1;
+
+/* ---------- playground ---------- */
+const P={a:1.2,b:.4,g:.2,proj:'sym',input:'sine',freeze:false,view:'graph',run:!RM};
+const sim=makeSim(12),hist=[];
+const pv=$('#pv'),sp=$('#sp');
+const fit=c=>{const r=c.getBoundingClientRect(),d=Math.min(devicePixelRatio,2),w=Math.round(r.width*d),h=Math.round(r.height*d);if(c.width!==w||c.height!==h){c.width=w;c.height=h}return[c.getContext('2d'),c.width,c.height,d]};
+const col=(v,s=1)=>{const t=Math.max(-1,Math.min(1,v*s));return t>=0?`rgba(100,210,255,${t})`:`rgba(255,69,58,${-t})`};
+function drawViz(){const [g,W,H,d]=fit(pv),n=sim.n,T=sim.T,x=sim.x;g.clearRect(0,0,W,H);if(!W)return;
+  let mx=0;for(let i=0;i<n;i++)for(let j=0;j<n;j++)if(i!==j||P.view==='heat')mx=Math.max(mx,Math.abs(T[i][j]));mx=mx||1;
+  if(P.view==='heat'){const pad=30*d,cs=(Math.min(W,H)-pad*1.4)/n,ox=(W-cs*n)/2,oy=(H-cs*n)/2;
+    for(let i=0;i<n;i++)for(let j=0;j<n;j++){g.fillStyle='#1d1d1f';g.fillRect(ox+j*cs+1,oy+i*cs+1,cs-2,cs-2);g.fillStyle=col(T[i][j]/mx);g.fillRect(ox+j*cs+1,oy+i*cs+1,cs-2,cs-2)}
+    g.fillStyle='#86868b';g.font=`${12*d}px -apple-system,Inter,sans-serif`;g.textAlign='center';g.fillText('j →',W/2,oy-10*d);g.save();g.translate(ox-12*d,H/2);g.rotate(-Math.PI/2);g.fillText('i →',0,0);g.restore();return}
+  const cx=W/2,cy=H/2,R=Math.min(W,H)*.38,pts=[...Array(n)].map((_,i)=>{const a=i/n*Math.PI*2-Math.PI/2;return[cx+Math.cos(a)*R,cy+Math.sin(a)*R]});
+  g.lineCap='round';
+  for(let i=0;i<n;i++)for(let j=i+1;j<n;j++){const v=(T[i][j]+T[j][i])/2/mx;if(Math.abs(v)<.06)continue;
+    g.strokeStyle=col(v,.9);g.lineWidth=(.6+Math.abs(v)*5)*d;g.beginPath();g.moveTo(...pts[i]);
+    g.quadraticCurveTo(cx+(pts[i][0]+pts[j][0]-2*cx)*.25,cy+(pts[i][1]+pts[j][1]-2*cy)*.25,...pts[j]);g.stroke()}
+  for(let i=0;i<n;i++){const v=Math.tanh(x[i]),r=(9+Math.abs(v)*9)*d;
+    const gr=g.createRadialGradient(...pts[i],0,...pts[i],r*2.4);gr.addColorStop(0,v>=0?'rgba(100,210,255,.45)':'rgba(255,122,217,.45)');gr.addColorStop(1,'rgba(0,0,0,0)');
+    g.fillStyle=gr;g.beginPath();g.arc(...pts[i],r*2.4,0,7);g.fill();
+    g.fillStyle=v>=0?'#64d2ff':'#ff7ad9';g.beginPath();g.arc(...pts[i],r,0,7);g.fill();
+    g.fillStyle='#000';g.font=`600 ${10*d}px -apple-system,Inter,sans-serif`;g.textAlign='center';g.textBaseline='middle';g.fillText(i+1,...pts[i])}}
+function drawSpark(){const [g,W,H,d]=fit(sp);g.clearRect(0,0,W,H);if(hist.length<2||!W)return;
+  const mm=Math.max(.02,...hist.map(h=>h[2]));
+  const line=(k,c,sc,off)=>{g.strokeStyle=c;g.lineWidth=1.6*d;g.beginPath();hist.forEach((h,i)=>{const X=i/299*W,Y=H/2-(h[k]*sc+off)*H*.42;i?g.lineTo(X,Y):g.moveTo(X,Y)});g.stroke()};
+  g.strokeStyle='#2c2c2e';g.lineWidth=d;g.beginPath();g.moveTo(0,H/2);g.lineTo(W,H/2);g.stroke();
+  line(0,'#636366',.55,0);line(1,'#64d2ff',1.2,0);line(2,'#bf5af2',1.6/mm,-.8)}
+let fn=0,pvVis=false;
+function tick(){if(P.run&&pvVis){let m=0;for(let s=0;s<2;s++){const u=drive(P.input,sim.k);m=sim.step(u,P);const xm=sim.x.reduce((a,b)=>a+b,0)/sim.n;hist.push([u,Math.tanh(xm),m]);if(hist.length>300)hist.shift()}
+    if(++fn%4===0){$('#r-step').textContent=sim.k;$('#r-mot').textContent=m.toFixed(3);let f=0;sim.T.forEach(r=>r.forEach(v=>f+=v*v));$('#r-norm').textContent=Math.sqrt(f).toFixed(2)}}
+  if(pvVis){drawViz();drawSpark()}requestAnimationFrame(tick)}
+new IntersectionObserver(e=>{pvVis=e[0].isIntersecting}).observe(pv);
+const slid=(k,id,dg)=>{const el=$('#s-'+id),o=$('#o-'+id),set=()=>{P[k]=+el.value;o.textContent=(+el.value).toFixed(dg);el.style.setProperty('--p',(el.value-el.min)/(el.max-el.min)*100+'%')};el.addEventListener('input',set);set()};
+slid('a','a',2);slid('b','b',2);slid('g','g',2);
+seg('inp',b=>P.input=b.dataset.i);seg('prj',b=>P.proj=b.dataset.p);seg('view',b=>{P.view=b.dataset.v;drawViz()});
+$('#frz').addEventListener('change',e=>P.freeze=e.target.checked);
+$('#pp').onclick=()=>{P.run=!P.run;$('#pp').textContent=P.run?'Pause':'Play'};if(!P.run)$('#pp').textContent='Play';
+const warm=()=>{for(let i=0;i<200;i++){const u=drive(P.input,sim.k),m=sim.step(u,P);hist.push([u,Math.tanh(sim.x.reduce((a,b)=>a+b,0)/sim.n),m]);if(hist.length>300)hist.shift()}};
+$('#rs').onclick=()=>{sim.reset();hist.length=0;if(!P.run)warm();drawViz();drawSpark()};
+if(RM)warm();
+requestAnimationFrame(tick);
+
+/* ---------- projections gallery ---------- */
+const PJ=[['id','Identity','Π(Θ) = Θ'],['sym','Symmetric','(Θ + Θᵀ) / 2'],['spd','SPD','V diag(max(λ, ε)) Vᵀ'],['soft','Row-stochastic','softmax over each row'],['topk','Sparse top-k','Θ ⊙ σ(τ(|Θ| − κ<sub>i</sub>))']];
+function drawProjs(show){const n=7,T=mat(n);for(let i=0;i<n;i++)for(let j=0;j<n;j++)T[i][j]=rnd(-1,1)*(i===j?.4:1);
+  $('#projs').innerHTML=PJ.map(([m,name,f],i)=>{const O=project(T,m,2);let mx=0;O.forEach(r=>r.forEach(v=>mx=Math.max(mx,Math.abs(v))));
+    const cells=O.map((r,a)=>[...r].map((v,b)=>`<rect x="${b*10+.6}" y="${a*10+.6}" width="8.8" height="8.8" rx="1.6" fill="${col(v/mx)}"/>`).join('')).join('');
+    return`<div class="card proj tilt rv${show?' in':''}" style="transition-delay:${i*70}ms"><div class="glare"></div><svg viewBox="0 0 70 70" role="img" aria-label="${name} projection of a random matrix"><rect width="70" height="70" fill="#1d1d1f"/>${cells}</svg><h3>${name}</h3><div class="f">${f}</div></div>`}).join('');
+  if(!show)$$('#projs .rv').forEach(e=>io.observe(e));bindTilt()}
+drawProjs(false);$('#reroll').onclick=e=>{e.preventDefault();drawProjs(true)};
+
+/* ---------- zoo / ablations / data / figures ---------- */
+const Z=[['Recurrent',['Vanilla RNN','GRU','LSTM']],['Linear',['NLinear','DLinear']],['Attention',['Causal Transformer','PatchTST-style','Informer-style','TimesNet-style']],
+ ['Convolution and state space',['TCN','S4D','Gated SSM']],['Continuous time',['LTC','Neural ODE','Neural CDE']],['Adaptive weights',['Reservoir','Plastic network','EvolveGCN']]];
+$('#zoo').innerHTML=Z.map(([h,m])=>`<div class="card tilt rv"><div class="glare"></div><h3>${h}</h3><div class="chips">${m.map(x=>`<span class="chip">${x}</span>`).join('')}</div></div>`).join('');
+const A=[['Frozen substrate','Θ stays at Θ(0)'],['Frozen feedback','Θ moves, but x stops reading it'],['No projection','Raw updates, no Π'],['No diffusion','Drop the Laplacian term'],['No nonlocal','Drop the K tanh(x) interaction'],['No structured correction','Drop S[x, Θ]'],['Random updates','Θ moves, but randomly'],['Fixed learned substrate','A separately trained static Θ']];
+$('#abl').innerHTML=A.map(([h,s],i)=>`<div class="card tilt rv"><div class="glare"></div><span class="n">Ablation ${i+1}</span><b>${h}</b><span>${s}</span></div>`).join('');
+const D=[['Synthetic','Delayed copy, delayed sum, regime switch, irregular delayed copy',1],['Lorenz-63','Chaotic attractor, RK4 on the fly',1],['ETT','Electricity transformer temperature: h1, h2, m1, m2'],['UCR / UEA','Time-series classification, .ts, .arff or .npz'],['PhysioNet 2012','Irregular ICU time series'],['METR-LA, PEMS-BAY','Traffic sensor forecasting'],['Pathfinder','Long-range spatial dependency'],['CSV, NPZ, Monash TSF','Generic loaders for any new dataset']];
+$('#dsets').innerHTML=D.map(([h,s,g])=>`<div class="card tilt rv"><div class="glare"></div><b>${h}</b><span>${s}</span>${g?'<em>No download needed</em>':''}</div>`).join('');
+const FG=['Dashboard: a 2 × 2 paper-ready grid','MSE bars with the best highlighted','MSE vs substrate motion scatter','Grouped MSE, MAE, RMSE','Normalized metric heatmap','Substrate motion bars','Learning curves','Θ snapshots at 0, T/4, T/2, 3T/4, T−1','‖ΔΘ‖<sub>F</sub> over time','Parameters vs MSE, log scale','Runtime vs quality'];
+$('#figs').innerHTML=FG.map((f,i)=>`<li><b>${i+1}</b><span>${f}</span></li>`).join('');
+
+/* ---------- results (paper_table.md, test split) ---------- */
+const RS=[['SCD',.85315,.70712,109.8,.00604,'s'],['FrozenSubstrate',.85232,.70625,.122,0,'a'],['FrozenFeedback',.85292,.70695,.123,.00464,'a'],['NoProjection',.85315,.70712,.128,.00609,'a'],
+ ['VanillaRNN',.78904,.68558,9.49,null,'b'],['NeuralODE',.84365,.70715,9.17,null,'b'],['NeuralCDE',.86416,.71215,3.20,null,'b'],['Reservoir',.87296,.71588,3.82,null,'b'],['PlasticNetwork',.86864,.71327,11.0,.00105,'b'],['EvolveGCN',.86239,.71341,21.9,.01490,'b']];
+const C={s:'var(--violet)',a:'#a98bff',b:'#48484a'};
+const drawBars=m=>{const k=m+1,rows=[...RS].sort((a,b)=>a[k]-b[k]),lo=m<2?Math.min(...rows.map(r=>r[k]))*.9:0,hi=Math.max(...rows.map(r=>r[k]));
+  $('#bars').innerHTML=rows.map((r,i)=>`<div class="row"><span class="lab">${r[0]}${i===0?'<span class="tagx" style="background:rgba(48,209,88,.15);color:var(--green)">best</span>':''}</span><div class="track"><i style="background:${C[r[5]]};width:${Math.max(2,(r[k]-lo)/(hi-lo)*100)}%"></i></div><span class="num">${m===2?r[k]+' s':r[k].toFixed(3)}</span></div>`).join('')+
+  `<p class="fine" style="margin-top:14px">${m<2?'Bars start at 90% of the lowest value, so small gaps look large.':'SCD time includes training; the ablations reuse the trained SCD and only evaluate.'}</p>`;
+  $('#mh').textContent=['Test MSE','Test MAE','Wall-clock seconds'][m]};
+seg('met',b=>drawBars(+b.dataset.m));drawBars(0);
+const mv=RS.filter(r=>r[4]!==null).sort((a,b)=>b[4]-a[4]),mm=mv[0][4];
+$('#motion').innerHTML=mv.map(r=>`<div class="row"><span class="lab">${r[0]}</span><div class="track"><i style="background:${C[r[5]]}" data-w="${Math.max(1,r[4]/mm*100)}%"></i></div><span class="num">${r[4].toFixed(4)}</span></div>`).join('');
+
+/* copy */
+$$('[data-copy]').forEach(b=>b.onclick=async()=>{try{await navigator.clipboard.writeText($('#'+b.dataset.copy).innerText);b.textContent='Copied'}catch{b.textContent='Select to copy'}setTimeout(()=>b.textContent='Copy',1600)});
+
+$$('.rv,.panel,#pipe').forEach(e=>io.observe(e));bindTilt();
+const secs=$$('main section[id]'),navl=$$('nav .links a');
+addEventListener('scroll',()=>{let cur='';for(const s of secs)if(s.getBoundingClientRect().top<120)cur=s.id;navl.forEach(a=>a.classList.toggle('on',a.getAttribute('href')==='#'+cur))},{passive:true});
+window.__scd={makeSim,drive};
+}
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.158.0/three.min.js"></script>
+<script>
+{
+/* WebGL hero: a 3D graph whose edges are a live, co-evolving substrate */
+const cv=document.getElementById('gl');
+try{
+  if(!window.THREE||!window.__scd)throw 0;
+  const RM=matchMedia('(prefers-reduced-motion: reduce)').matches,{makeSim,drive}=window.__scd;
+  const R=new THREE.WebGLRenderer({canvas:cv,antialias:true,alpha:true});R.setPixelRatio(Math.min(devicePixelRatio,2));
+  const S=new THREE.Scene(),C=new THREE.PerspectiveCamera(45,1,.1,100);C.position.set(0,0,15);
+  const n=innerWidth<700?26:40,sim=makeSim(n),G=new THREE.Group();S.add(G);
+  const P=[];for(let i=0;i<n;i++){const y=1-2*(i+.5)/n,r=Math.sqrt(1-y*y),a=i*2.399963,rad=7.2+Math.random()*1.6;P.push(new THREE.Vector3(Math.cos(a)*r*rad*1.25,y*rad*.82,Math.sin(a)*r*rad))}
+  const pairs=[];for(let i=0;i<n;i++)for(let j=i+1;j<n;j++)if(P[i].distanceTo(P[j])<7.5)pairs.push([i,j]);
+  const lp=new Float32Array(pairs.length*6),lc=new Float32Array(pairs.length*6);
+  pairs.forEach(([i,j],k)=>{lp.set([P[i].x,P[i].y,P[i].z,P[j].x,P[j].y,P[j].z],k*6)});
+  const lg=new THREE.BufferGeometry();lg.setAttribute('position',new THREE.BufferAttribute(lp,3));lg.setAttribute('color',new THREE.BufferAttribute(lc,3));
+  G.add(new THREE.LineSegments(lg,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false})));
+  const glowTex=(()=>{const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext('2d'),gr=g.createRadialGradient(32,32,0,32,32,32);gr.addColorStop(0,'rgba(255,255,255,1)');gr.addColorStop(.3,'rgba(255,255,255,.35)');gr.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=gr;g.fillRect(0,0,64,64);return new THREE.CanvasTexture(c)})();
+  const gp=new THREE.BufferGeometry(),gpp=new Float32Array(n*3),gpc=new Float32Array(n*3);P.forEach((p,i)=>gpp.set([p.x,p.y,p.z],i*3));
+  gp.setAttribute('position',new THREE.BufferAttribute(gpp,3));gp.setAttribute('color',new THREE.BufferAttribute(gpc,3));
+  G.add(new THREE.Points(gp,new THREE.PointsMaterial({size:1.6,map:glowTex,vertexColors:true,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false})));
+  const im=new THREE.InstancedMesh(new THREE.SphereGeometry(.16,16,12),new THREE.MeshBasicMaterial({color:0xffffff}),n),M=new THREE.Matrix4(),col=new THREE.Color();G.add(im);
+  const params={a:1.4,b:.35,g:.2,proj:'sym',freeze:false};
+  for(let i=0;i<120;i++)sim.step(drive('regime',sim.k),params);
+  let mx=0,my=0,tx=0,ty=0,sy=scrollY;
+  addEventListener('pointermove',e=>{tx=e.clientX/innerWidth-.5;ty=e.clientY/innerHeight-.5},{passive:true});
+  addEventListener('scroll',()=>{sy=scrollY},{passive:true});
+  const size=()=>{const w=cv.clientWidth,h=cv.clientHeight;if(!w||!h)return;R.setSize(w,h,false);C.aspect=w/h;C.updateProjectionMatrix()};
+  new ResizeObserver(size).observe(cv);size();
+  let vis=true;new IntersectionObserver(e=>{vis=e[0].isIntersecting}).observe(cv);
+  const cyan=new THREE.Color(0x64d2ff),red=new THREE.Color(0xff453a),pink=new THREE.Color(0xff7ad9),vio=new THREE.Color(0xbf5af2);
+  const frame=t=>{sim.step(drive('regime',sim.k),params);
+    let m=0;pairs.forEach(([i,j])=>m=Math.max(m,Math.abs(sim.T[i][j])));m=m||1;
+    pairs.forEach(([i,j],k)=>{const v=sim.T[i][j]/m,a=Math.min(1,Math.abs(v)**.85*1.1);col.copy(v>=0?cyan:red).lerp(vio,.25).multiplyScalar(a);lc.set([col.r,col.g,col.b,col.r,col.g,col.b],k*6)});
+    lg.attributes.color.needsUpdate=true;
+    for(let i=0;i<n;i++){const v=Math.tanh(sim.x[i]),s=.7+Math.abs(v)*1.3;M.makeScale(s,s,s).setPosition(P[i]);im.setMatrixAt(i,M);col.copy(v>=0?cyan:pink);im.setColorAt(i,col);col.multiplyScalar(.35+Math.abs(v)*.6);gpc.set([col.r,col.g,col.b],i*3)}
+    im.instanceMatrix.needsUpdate=true;im.instanceColor.needsUpdate=true;gp.attributes.color.needsUpdate=true;
+    mx+=(tx-mx)*.05;my+=(ty-my)*.05;G.rotation.y=(t||0)*.00006+mx*.6;G.rotation.x=.25+my*.35;
+    const k=Math.min(sy/innerHeight,1);C.position.z=15+k*7;cv.style.opacity=1-k*.8;R.render(S,C)};
+  if(RM)frame(0);else R.setAnimationLoop(t=>{if(vis)frame(t)});
+  document.querySelector('.hero .fallback').style.opacity=.4;
+}catch(e){cv.remove()}
+}
+</script>
+</body>
+</html>
