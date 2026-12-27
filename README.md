@@ -1,10 +1,13 @@
-<h1 align="center">Substrate-Coevolving Dynamics for Temporal Computation</h1>
+<p align="center">
+  <a href="https://ssrn.com/abstract=6892259"><img src="https://cdn.ssrn.com/ssrn-global-header/11589acb53bc518aa22929bf19add113.svg" alt="SSRN" height="64"></a>
+</p>
 
-<p align="center">A Coupled Flow-Geometry Framework</p>
+<h1 align="center">Substrate-Coevolving Neural Dynamics: A Diagnostic Study of Self-Modifying Computation</h1>
 
-<p align="center">Sparsh Roy and Ryan Gomez</p>
+<p align="center">Sparsh Roy, Ryan Gomez and Sanjay Roy</p>
 
 <p align="center">
+  <a href="https://ssrn.com/abstract=6892259">Preprint on SSRN</a>,
   <a href="https://imspxrsh.github.io/SUBSTRATE-COEVOLVING-DYNAMICS-FOR-TEMPORAL-COMPUTATION/">Website and interactive playground</a>,
   <a href="main/README.md">Full documentation</a>
 </p>
@@ -21,24 +24,22 @@ the input at the start of the sequence, and the two update each other at every s
 | Projection | Returns *Θ* to a chosen space: symmetric, positive definite, row-stochastic or sparse |
 | Readout | Predicts the output from the state and a summary of *Θ* |
 
-## Status
+## Findings
 
-This is research code in progress. The one stored result, in [`main/paper_table.md`](main/paper_table.md), is a single
-run on one synthetic regression task (seed 23, 60 epochs). It shows no benefit from the moving substrate.
+The paper studies how the model behaves on synthetic memory tasks. It does not aim for the lowest error.
 
-| Model | Test MSE |
-|---|---|
-| Vanilla RNN | 0.789 |
-| Neural ODE | 0.844 |
-| SCD, frozen substrate | 0.852 |
-| SCD | 0.853 |
-| EvolveGCN | 0.862 |
-| Neural CDE | 0.864 |
-| Plastic network | 0.869 |
-| Reservoir | 0.873 |
+- **Motion can help.** The default smoothness penalties nearly freeze the substrate. Removing them lets it move and lowers
+  the error on a delayed-copy task from 0.554 to 0.012 (one seed).
+- **Motion is not enough.** On a task that requires detecting a trigger and holding the new regime, SCD stays close to
+  always predicting zero, while a GRU learns the task. The trigger reaches the substrate, but the update does not learn to
+  write, keep and reset the regime.
+- **Comparison.** SCD improves on reservoirs, plastic networks and EvolveGCN. Neural ODE, GRU, LSTM, Transformer and TCN
+  reach much lower error on the same tasks.
 
-The multi-seed comparison across four tasks and 18 baselines is implemented in `run_full_comparison.py`. Its results are
-not in the repository yet.
+These results point to gated or latch-like substrate updates as the next step.
+
+[`main/paper_table.md`](main/paper_table.md) stores a separate early run on one synthetic regression task (seed 23, 60
+epochs). SCD reaches a test error of 0.853 there, against 0.789 for a vanilla RNN and 0.852 with the substrate frozen.
 
 ## Quick start
 
@@ -87,14 +88,14 @@ site/               project website
 
 ## Citation
 
-No paper is available yet. To cite the code:
-
 ```bibtex
 @misc{roy2026substrate,
-  title = {Substrate-Coevolving Dynamics for Temporal Computation: A Coupled Flow-Geometry Framework},
-  author = {Roy, Sparsh and Gomez, Ryan},
+  title = {Substrate-Coevolving Neural Dynamics: A Diagnostic Study of Self-Modifying Computation},
+  author = {Roy, Sparsh and Gomez, Ryan and Roy, Sanjay},
   year = {2026},
-  howpublished = {\url{https://github.com/ImSpxrsh/SUBSTRATE-COEVOLVING-DYNAMICS-FOR-TEMPORAL-COMPUTATION}}
+  howpublished = {SSRN preprint 6892259},
+  doi = {10.2139/ssrn.6892259},
+  url = {https://ssrn.com/abstract=6892259}
 }
 ```
 
